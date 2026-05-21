@@ -873,17 +873,101 @@ func TestTenantMiddleware_InvalidTypeNil(t *testing.T) {
 // RBACMiddleware 测试
 // =============================================================================
 
-// TestRBACMiddleware_Passthrough 测试 RBAC 桩实现 — 直接放行
+// TestRBACMiddleware_Passthrough 测试 RBAC 权限放行
 //
-// 功能描述：验证当前 RBACMiddleware 仅 c.Next() 无拦截，放行返回 200
+// 功能描述：验证 RBACMiddleware 在角色有权限时放行返回 200
 func TestRBACMiddleware_Passthrough(t *testing.T) {
 	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	c.Set("role", "admin")
 
-	mid := RBACMiddleware()
+	// 创建测试用 EnforcerFactory 并添加放行策略
+	ef := NewEnforcerFactoryForTest()
+	e, err := ef.GetEnforcer()
+	if err != nil {
+		t.Fatalf("获取测试 Enforcer 失败: %v", err)
+	}
+	if _, err := e.AddPolicy("admin", "/api/v1/projects", "GET"); err != nil {
+		t.Fatalf("添加测试策略失败: %v", err)
+	}
+
+	mid := RBACMiddleware(ef)
 	mid(c)
 
 	if w.Code != http.StatusOK {
-		t.Errorf("RBAC 桩实现期望状态码 200，实际: %d", w.Code)
+		t.Errorf("RBAC 期望状态码 200，实际: %d", w.Code)
+	}
+}
+
+// TestRBACMiddleware_PlatformPath 测试平台路由跳过 RBAC
+//
+// 功能描述：验证 /api/v1/platform/* 路径跳过 RBAC 检查，直接放行
+func TestRBACMiddleware_PlatformPath(t *testing.T) {
+	c, w := setupTestContext("GET", "/api/v1/platform/enterprises", nil)
+
+	mid := RBACMiddleware(NewEnforcerFactoryForTest())
+	mid(c)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("平台路由期望状态码 200，实际: %d", w.Code)
+	}
+}
+
+// TestRBACMiddleware_MissingRole 测试缺少角色返回 403
+//
+// 功能描述：验证 context 中无 role 时返回 403
+func TestRBACMiddleware_MissingRole(t *testing.T) {
+	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	// 不设置 role
+
+	mid := RBACMiddleware(NewEnforcerFactoryForTest())
+	mid(c)
+
+	if w.Code != http.StatusForbidden {
+		t.Errorf("缺少角色时期望状态码 403，实际: %d", w.Code)
+	}
+}
+
+// TestRBACMiddleware_InvalidRoleType 测试角色类型无效返回 403
+//
+// 功能描述：验证 role 类型非 string 时返回 403
+func TestRBACMiddleware_InvalidRoleType(t *testing.T) {
+	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	c.Set("role", 123)
+
+	mid := RBACMiddleware(NewEnforcerFactoryForTest())
+	mid(c)
+
+	if w.Code != http.StatusForbidden {
+		t.Errorf("角色类型无效时期望状态码 403，实际: %d", w.Code)
+	}
+}
+
+// TestRBACMiddleware_NotAllowed 测试无权限返回 403
+//
+// 功能描述：验证角色存在但无对应策略时返回 403
+func TestRBACMiddleware_NotAllowed(t *testing.T) {
+	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	c.Set("role", "guest")
+
+	ef := NewEnforcerFactoryForTest()
+	_, _ = ef.GetEnforcer()
+	// 不为 guest 角色添加任何策略
+
+	mid := RBACMiddleware(ef)
+	mid(c)
+
+	if w.Code != http.StatusForbidden {
+		t.Errorf("无权限时期望状态码 403，实际: %d", w.Code)
+	}
+}
+
+// TestNewEnforcerFactory 测试 EnforcerFactory 构造器
+//
+// 功能描述：验证 NewEnforcerFactory 正确保存 db 引用
+func TestNewEnforcerFactory(t *testing.T) {
+	ef := NewEnforcerFactory(nil)
+	if ef == nil {
+		t.Fatal("NewEnforcerFactory 不应返回 nil")
 	}
 }
 

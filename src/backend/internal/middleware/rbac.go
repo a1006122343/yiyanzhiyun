@@ -116,7 +116,7 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 平台路由跳过 RBAC 检查（由 LevelMiddleware 保证仅 R0 可访问）
 		path := c.Request.URL.Path
-		if len(path) >= 15 && path[:15] == "/api/v1/platform" {
+		if len(path) >= 16 && path[:16] == "/api/v1/platform" {
 			c.Next()
 			return
 		}
