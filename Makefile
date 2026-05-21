@@ -54,7 +54,7 @@ frontend-all: frontend-build frontend-lint frontend-unit-test frontend-integrati
 frontend-build: $(RESULT_DIR)/frontend
 	@echo -e "$(COLOR_CYAN)[前端] 编译检查 — vue-tsc 类型检查 + vite build...$(COLOR_RESET)"
 	@cd $(FRONTEND_DIR) && \
-		( npx vue-tsc -b --noEmit 2>&1 && \
+		( npx vue-tsc --noEmit 2>&1 && \
 		  npx vite build 2>&1 ) | tee $(RESULT_DIR)/frontend/build.log ; \
 		EXIT_CODE=$${PIPESTATUS[0]} ; \
 		if [ $$EXIT_CODE -eq 0 ]; then \
@@ -68,7 +68,7 @@ frontend-build: $(RESULT_DIR)/frontend
 frontend-lint: $(RESULT_DIR)/frontend
 	@echo -e "$(COLOR_CYAN)[前端] 静态检查 — vue-tsc 类型检查...$(COLOR_RESET)"
 	@cd $(FRONTEND_DIR) && \
-		npx vue-tsc -b --noEmit 2>&1 | tee $(RESULT_DIR)/frontend/lint.log ; \
+		npx vue-tsc --noEmit 2>&1 | tee $(RESULT_DIR)/frontend/lint.log ; \
 		EXIT_CODE=$${PIPESTATUS[0]} ; \
 		if [ $$EXIT_CODE -eq 0 ]; then \
 			echo -e "$(COLOR_GREEN)[前端] 静态检查通过$(COLOR_RESET)" ; \
