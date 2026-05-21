@@ -1,0 +1,23 @@
+# Air 热重载配置
+#
+# 功能描述：监控 Go 代码变更，自动重启服务器
+# 使用场景：开发环境
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  bin = "tmp/main"
+  cmd = "go build -o tmp/main ./cmd/server"
+  delay = 1000
+  exclude_dir = ["tmp", "vendor"]
+  include_ext = ["go", "yaml", "yml"]
+  log = "build-errors.log"
+  stop_on_error = true
+
+[log]
+  main_only = true
+
+[color]
+  main = "cyan"
+  build = "yellow"
+  runner = "green"
