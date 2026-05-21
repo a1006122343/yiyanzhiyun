@@ -9,6 +9,8 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"yiyan-backend/internal/model"
 )
 
 // NotImplemented 返回"未实现"占位响应
@@ -18,7 +20,7 @@ import (
 // @return 200 { message: "not implemented" }
 func NotImplemented(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
-		"code":    9999,
+		"code":    model.ErrCodeNotImplemented,
 		"message": "功能尚未实现",
 		"data":    nil,
 	})
@@ -30,7 +32,7 @@ func NotImplemented(c *gin.Context) {
 // @param data interface{} 响应数据
 func Success(c *gin.Context, data interface{}) {
 	c.JSON(http.StatusOK, gin.H{
-		"code":    0,
+		"code":    model.SuccessCode,
 		"message": "成功",
 		"data":    data,
 	})
@@ -39,10 +41,11 @@ func Success(c *gin.Context, data interface{}) {
 // Error 返回错误响应
 //
 // @param c *gin.Context Gin 请求上下文
+// @param httpStatus int HTTP 状态码（如 400/403/500）
 // @param code int 业务错误码
 // @param message string 错误描述
-func Error(c *gin.Context, code int, message string) {
-	c.JSON(http.StatusOK, gin.H{
+func Error(c *gin.Context, httpStatus int, code int, message string) {
+	c.JSON(httpStatus, gin.H{
 		"code":    code,
 		"message": message,
 		"data":    nil,

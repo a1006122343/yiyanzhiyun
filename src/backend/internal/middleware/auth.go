@@ -11,6 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+
+	"yiyan-backend/internal/model"
 )
 
 // JWTClaims JWT 载荷结构
@@ -30,22 +32,26 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authHeader := c.GetHeader("Authorization")
 		if authHeader == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 2001, "message": "缺少 Authorization 头"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": model.ErrCodeMissingAuthHeader, "message": "缺少 Authorization 头"})
 			return
 		}
 
 		parts := strings.SplitN(authHeader, " ", 2)
 		if len(parts) != 2 || parts[0] != "Bearer" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 2001, "message": "Authorization 格式无效"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": model.ErrCodeInvalidAuthFormat, "message": "Authorization 格式无效"})
 			return
 		}
 
 		claims := &JWTClaims{}
 		token, err := jwt.ParseWithClaims(parts[1], claims, func(token *jwt.Token) (interface{}, error) {
+			// 明确指定 HMAC 签名算法，防止算法混淆攻击
+			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+				return nil, jwt.ErrSignatureInvalid
+			}
 			return []byte(jwtSecret), nil
 		})
 		if err != nil || !token.Valid {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 2002, "message": "Token 无效或已过期"})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": model.ErrCodeInvalidToken, "message": "Token 无效或已过期"})
 			return
 		}
 
@@ -66,13 +72,14 @@ func LevelMiddleware() gin.HandlerFunc {
 		level, _ := c.Get("level")
 		path := c.Request.URL.Path
 
-		isPlatformPath := strings.HasPrefix(path, "/api/v1/platform")
+		// 精确匹配 /api/v1/platform/ 前缀，避免误匹配 /api/v1/platform_extra 等路径
+		isPlatformPath := strings.HasPrefix(path, "/api/v1/platform/")
 		if isPlatformPath && level != "platform" {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 3001, "message": "非平台用户无法访问"})
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": model.ErrCodeLevelMismatch, "message": "非平台用户无法访问"})
 			return
 		}
 		if !isPlatformPath && level == "platform" {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 3001, "message": "平台用户无法访问业务接口"})
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": model.ErrCodeLevelMismatch, "message": "平台用户无法访问业务接口"})
 			return
 		}
 		c.Next()
@@ -85,12 +92,17 @@ func LevelMiddleware() gin.HandlerFunc {
 // @return gin.HandlerFunc 中间件处理器
 func TenantMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		enterpriseID, _ := c.Get("enterprise_id")
-		if enterpriseID == "" {
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"code": 5001, "message": "缺少企业ID"})
+		enterpriseID, exists := c.Get("enterprise_id")
+		if !exists || enterpriseID == "" {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"code": model.ErrCodeMissingEnterpriseID, "message": "缺少企业ID"})
 			return
 		}
-		c.Set("schema_name", "tenant_"+enterpriseID.(string))
+		eid, ok := enterpriseID.(string)
+		if !ok {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"code": model.ErrCodeInvalidEnterpriseID, "message": "企业ID类型无效"})
+			return
+		}
+		c.Set("schema_name", "tenant_"+eid)
 		c.Next()
 	}
 }

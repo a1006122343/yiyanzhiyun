@@ -29,8 +29,6 @@ func main() {
 	InitLogger(cfg.Log)
 	gin.SetMode(cfg.Server.Mode)
 
-	_ = cfg // 预留：后续扩展使用
-
 	db := InitDB(cfg.Database)
 	_ = db // 预留：后续注入 Repository 层使用
 

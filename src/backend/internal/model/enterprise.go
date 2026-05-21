@@ -9,14 +9,14 @@ import "time"
 
 // Enterprise 企业租户
 type Enterprise struct {
-	EnterpriseID        string    `gorm:"column:enterprise_id;primaryKey;size:32" json:"enterpriseId"`
-	Name                string    `gorm:"column:name;size:200;not null" json:"name"`
-	TaxID               string    `gorm:"column:tax_id;size:50;not null;uniqueIndex" json:"taxId"`
-	Industry            string    `gorm:"column:industry;size:50;not null" json:"industry"`
-	Status              string    `gorm:"column:status;size:20;not null;default:active" json:"status"`
-	HostedConsultantID  *string   `gorm:"column:hosted_consultant_id;size:32" json:"hostedConsultantId,omitempty"`
-	CreatedAt           time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
-	ExpiredAt           *time.Time `gorm:"column:expired_at" json:"expiredAt,omitempty"`
+	EnterpriseID       string     `gorm:"column:enterprise_id;primaryKey;size:32" json:"enterpriseId"`
+	Name               string     `gorm:"column:name;size:200;not null" json:"name"`
+	TaxID              string     `gorm:"column:tax_id;size:50;not null;uniqueIndex" json:"taxId"`
+	Industry           string     `gorm:"column:industry;size:50;not null" json:"industry"`
+	Status             string     `gorm:"column:status;size:20;not null;default:active" json:"status"`
+	HostedConsultantID *string    `gorm:"column:hosted_consultant_id;size:32" json:"hostedConsultantId,omitempty"`
+	CreatedAt          time.Time  `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
+	ExpiredAt          *time.Time `gorm:"column:expired_at" json:"expiredAt,omitempty"`
 }
 
 // TableName 指定企业表所属的平台 Schema

@@ -59,5 +59,5 @@ type LogConfig struct {
 	Format   string `yaml:"format"`    // 日志格式：json / text
 	Output   string `yaml:"output"`    // 输出目标：file / stdout / both
 	FilePath string `yaml:"file_path"` // 文件日志路径
-	MaxAge   int    `yaml:"max_age"`   // 日志保留天数
+	MaxAge   int    `yaml:"max_age"`   // 日志保留天数（预留，日志轮转时使用）
 }

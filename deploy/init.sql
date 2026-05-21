@@ -532,3 +532,9 @@ INSERT INTO casbin_rule (ptype, v0, v1, v2) VALUES
     ('p', 'R7', '/api/v1/notifications', 'GET'),
     ('p', 'R8', '/api/v1/notifications', 'GET'),
     ('p', 'R9', '/api/v1/notifications', 'GET');
+
+-- ============================================================================
+-- 5. 授予应用用户租户模板 Schema 权限（Docker 环境变量 MYSQL_USER=yiyan）
+-- ============================================================================
+GRANT ALL PRIVILEGES ON tenant_template.* TO 'yiyan'@'%';
+FLUSH PRIVILEGES;

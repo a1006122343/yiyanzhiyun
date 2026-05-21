@@ -1,7 +1,9 @@
 // 基础仓储，提供多 Schema 数据访问能力
 //
 // 功能描述：封装 GORM *gorm.DB，提供平台库和租户库的统一访问接口
-//          通过 Tn 方法自动拼接 Schema 前缀，实现多租户隔离
+//
+//	通过 Tn 方法自动拼接 Schema 前缀，实现多租户隔离
+//
 // 作者：易研智云团队
 // 使用场景：所有 Repository 嵌入此结构体
 package repository
@@ -36,7 +38,9 @@ func (r *BaseRepo) DB() *gorm.DB {
 // Tn 返回带 Schema 前缀的表名
 //
 // 功能描述：拼接 schema.tableName，用于租户级查询实现 schema 隔离
-//          每次调用返回新字符串，不修改 gorm.DB 内部状态，连接池安全
+//
+//	每次调用返回新字符串，不修改 gorm.DB 内部状态，连接池安全
+//
 // @param schema string Schema 名称（如 "tenant_xxx"）
 // @param tableName string 表名称
 // @return string 完整表名（schema.tableName）

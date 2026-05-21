@@ -26,10 +26,10 @@ func NewEnterpriseRepo(db *gorm.DB) *EnterpriseRepo {
 
 // FindByID 根据 ID 查找企业
 //
-// @param id uint64 企业 ID
+// @param id string 企业 ID（enterprise_id）
 // @return *model.Enterprise 企业对象
 // @return error 查询失败时返回错误
-func (r *EnterpriseRepo) FindByID(id uint64) (*model.Enterprise, error) {
+func (r *EnterpriseRepo) FindByID(id string) (*model.Enterprise, error) {
 	var ent model.Enterprise
 	err := r.DB().First(&ent, id).Error
 	if err != nil {
