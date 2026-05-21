@@ -5,24 +5,22 @@
 // 使用场景：R0 服务商操作平台管理后台
 package handler
 
-import (
-	"github.com/gin-gonic/gin"
-)
+import "github.com/gin-gonic/gin"
 
 // CreateEnterprise 企业入驻
-func CreateEnterprise(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func CreateEnterprise(c *gin.Context) { NotImplemented(c) }
 
 // ListEnterprises 企业列表
-func ListEnterprises(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func ListEnterprises(c *gin.Context) { NotImplemented(c) }
 
 // GetEnterprise 企业详情
-func GetEnterprise(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func GetEnterprise(c *gin.Context) { NotImplemented(c) }
 
 // UpdateEnterpriseStatus 更新企业状态
-func UpdateEnterpriseStatus(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func UpdateEnterpriseStatus(c *gin.Context) { NotImplemented(c) }
 
 // PlatformMonitor 平台监控
-func PlatformMonitor(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func PlatformMonitor(c *gin.Context) { NotImplemented(c) }
 
 // UpdatePlatformConfig 更新平台配置
-func UpdatePlatformConfig(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func UpdatePlatformConfig(c *gin.Context) { NotImplemented(c) }

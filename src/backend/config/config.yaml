@@ -6,20 +6,25 @@ database:
   host: 127.0.0.1
   port: 3306
   user: yiyan
-  password: yiyan123
+  password: CHANGE_ME   # 生产环境通过环境变量 DB_PASSWORD 覆盖
   name: yiyanzhiyun
+  log_level: info       # silent / error / warn / info
   max_idle_conns: 10
   max_open_conns: 50
   conn_max_lifetime: 300  # seconds
 
 jwt:
-  secret: yiyan-jwt-secret-dev
+  secret: CHANGE_ME       # 生产环境通过环境变量 JWT_SECRET 覆盖
   expire_hours: 24
 
 wecom:
   corp_id: ""
   agent_id: 0
   app_secret: ""
+
+cors:
+  allow_origins: []       # 允许的跨域来源，空数组 = 允许所有（开发环境），
+                          # 生产环境应设为具体域名，如 ["http://localhost:5173"]
 
 log:
   level: "info"                    # debug / info / warn / error

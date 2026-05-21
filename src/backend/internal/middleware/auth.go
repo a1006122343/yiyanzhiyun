@@ -1,13 +1,11 @@
-// JWT 鉴权中间件
+// JWT 鉴权与授权中间件
 //
-// 功能描述：解析 JWT Token，校验签名与过期时间，将用户信息注入上下文
+// 功能描述：提供 JWT 鉴权、层级检查、租户隔离、RBAC 权限校验中间件
 // 作者：易研智云团队
 // 使用场景：平台路由和租户路由需要鉴权的端点
 package middleware
 
-import (
-	"github.com/gin-gonic/gin"
-)
+import "github.com/gin-gonic/gin"
 
 // AuthMiddleware 返回 JWT 鉴权中间件
 //
