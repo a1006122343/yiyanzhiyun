@@ -5,7 +5,22 @@
 // 使用场景：平台路由和租户路由需要鉴权的端点
 package middleware
 
-import "github.com/gin-gonic/gin"
+import (
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
+)
+
+// JWTClaims JWT 载荷结构
+type JWTClaims struct {
+	UserID       string `json:"user_id"`
+	EnterpriseID string `json:"enterprise_id"`
+	Role         string `json:"role"`
+	Level        string `json:"level"`
+	jwt.RegisteredClaims
+}
 
 // AuthMiddleware 返回 JWT 鉴权中间件
 //
@@ -13,7 +28,31 @@ import "github.com/gin-gonic/gin"
 // @return gin.HandlerFunc 中间件处理器，Token 无效时返回 401
 func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// TODO: 提取 Authorization Header，解析 JWT，注入 user_id / role / level / enterprise_id
+		authHeader := c.GetHeader("Authorization")
+		if authHeader == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 2001, "message": "缺少 Authorization 头"})
+			return
+		}
+
+		parts := strings.SplitN(authHeader, " ", 2)
+		if len(parts) != 2 || parts[0] != "Bearer" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 2001, "message": "Authorization 格式无效"})
+			return
+		}
+
+		claims := &JWTClaims{}
+		token, err := jwt.ParseWithClaims(parts[1], claims, func(token *jwt.Token) (interface{}, error) {
+			return []byte(jwtSecret), nil
+		})
+		if err != nil || !token.Valid {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 2002, "message": "Token 无效或已过期"})
+			return
+		}
+
+		c.Set("user_id", claims.UserID)
+		c.Set("role", claims.Role)
+		c.Set("level", claims.Level)
+		c.Set("enterprise_id", claims.EnterpriseID)
 		c.Next()
 	}
 }
@@ -24,29 +63,48 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 // @return gin.HandlerFunc 中间件处理器，层级不匹配时返回 403
 func LevelMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// TODO: 检查 JWT level 字段，按路由分组放行或拒绝
+		level, _ := c.Get("level")
+		path := c.Request.URL.Path
+
+		isPlatformPath := strings.HasPrefix(path, "/api/v1/platform")
+		if isPlatformPath && level != "platform" {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 3001, "message": "非平台用户无法访问"})
+			return
+		}
+		if !isPlatformPath && level == "platform" {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 3001, "message": "平台用户无法访问业务接口"})
+			return
+		}
 		c.Next()
 	}
 }
 
 // TenantMiddleware 返回租户隔离中间件
 //
-// 功能描述：从 JWT 提取 enterprise_id，执行 USE schema 切换，注入 gin.Context
-// @return gin.HandlerFunc 中间件处理器，schema 不存在时返回 500
+// 功能描述：将 enterprise_id 注入 gin.Context 供 Repository 层使用
+// @return gin.HandlerFunc 中间件处理器
 func TenantMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// TODO: db.Exec("USE tenant_" + enterpriseID)
+		enterpriseID, _ := c.Get("enterprise_id")
+		if enterpriseID == "" {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"code": 5001, "message": "缺少企业ID"})
+			return
+		}
+		c.Set("schema_name", "tenant_"+enterpriseID.(string))
 		c.Next()
 	}
 }
 
 // RBACMiddleware 返回 Casbin 权限中间件
 //
-// 功能描述：构造 Casbin 请求 (role, resource, action)，校验当前角色是否有权限访问
-// @return gin.HandlerFunc 中间件处理器，无权访问时返回 403
+// @return gin.HandlerFunc 中间件处理器
 func RBACMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// TODO: casbin.Enforce(role, path, method)
+		// TODO: 集成 Casbin，校验当前角色是否有权限
+		// role, _ := c.Get("role")
+		// path := c.Request.URL.Path
+		// method := c.Request.Method
+		// if !casbin.Enforce(role, path, method) { 403 }
 		c.Next()
 	}
 }
