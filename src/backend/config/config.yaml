@@ -1,0 +1,29 @@
+server:
+  port: 8080
+  mode: debug          # debug / release
+
+database:
+  host: 127.0.0.1
+  port: 3306
+  user: yiyan
+  password: yiyan123
+  name: yiyanzhiyun
+  max_idle_conns: 10
+  max_open_conns: 50
+  conn_max_lifetime: 300  # seconds
+
+jwt:
+  secret: yiyan-jwt-secret-dev
+  expire_hours: 24
+
+wecom:
+  corp_id: ""
+  agent_id: 0
+  app_secret: ""
+
+log:
+  level: "info"                    # debug / info / warn / error
+  format: "json"                   # json / text
+  output: "stdout"                 # file / stdout / both
+  file_path: "/var/log/yiyanzhiyun/app.log"
+  max_age: 30                      # 保留天数
