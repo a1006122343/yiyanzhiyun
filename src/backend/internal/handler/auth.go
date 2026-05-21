@@ -12,23 +12,23 @@ import (
 // Login 账号密码登录
 func Login(c *gin.Context) {
 	// TODO: 实现账号密码登录逻辑
-	c.JSON(200, gin.H{"message": "not implemented"})
+	NotImplemented(c)
 }
 
 // LoginWeCom 企业微信扫码登录
 func LoginWeCom(c *gin.Context) {
 	// TODO: 实现企微 OAuth 登录逻辑
-	c.JSON(200, gin.H{"message": "not implemented"})
+	NotImplemented(c)
 }
 
 // WeComCallback 企业微信 OAuth 回调
 func WeComCallback(c *gin.Context) {
 	// TODO: 实现企微回调处理逻辑
-	c.JSON(200, gin.H{"message": "not implemented"})
+	NotImplemented(c)
 }
 
 // ChangePassword 修改密码
 func ChangePassword(c *gin.Context) {
 	// TODO: 实现修改密码逻辑（首次强制改密 + 自行修改）
-	c.JSON(200, gin.H{"message": "not implemented"})
+	NotImplemented(c)
 }

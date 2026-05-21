@@ -10,14 +10,12 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 // Logger 返回请求日志中间件
 //
-// @param db *gorm.DB 数据库实例（预留，后续可将日志写入文件或数据库）
 // @return gin.HandlerFunc 中间件处理器
-func Logger(db *gorm.DB) gin.HandlerFunc {
+func Logger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		path := c.Request.URL.Path

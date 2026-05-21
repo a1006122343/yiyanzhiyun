@@ -7,9 +7,7 @@ package router
 
 import (
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 
-	"yiyan-backend/config"
 	"yiyan-backend/internal/handler"
 	"yiyan-backend/internal/middleware"
 )
@@ -17,9 +15,8 @@ import (
 // RegisterRoutes 注册全部路由
 //
 // @param r *gin.Engine Gin 引擎实例
-// @param db *gorm.DB 数据库实例
-// @param cfg *config.Config 应用配置
-func RegisterRoutes(r *gin.Engine, db *gorm.DB, cfg *config.Config) {
+// @param jwtSecret string JWT 签名密钥
+func RegisterRoutes(r *gin.Engine, jwtSecret string) {
 	// 健康检查端点（无需认证）
 	r.GET("/api/v1/health", handler.HealthCheck)
 
@@ -38,7 +35,7 @@ func RegisterRoutes(r *gin.Engine, db *gorm.DB, cfg *config.Config) {
 
 		// 平台路由 — 仅 R0 服务商
 		platform := api.Group("/platform")
-		platform.Use(middleware.AuthMiddleware(cfg.JWT.Secret))
+		platform.Use(middleware.AuthMiddleware(jwtSecret))
 		platform.Use(middleware.LevelMiddleware())
 		{
 			platform.POST("/enterprises", handler.CreateEnterprise)
@@ -51,7 +48,7 @@ func RegisterRoutes(r *gin.Engine, db *gorm.DB, cfg *config.Config) {
 
 		// 租户路由 — R1-R9
 		tenant := api.Group("")
-		tenant.Use(middleware.AuthMiddleware(cfg.JWT.Secret))
+		tenant.Use(middleware.AuthMiddleware(jwtSecret))
 		tenant.Use(middleware.LevelMiddleware())
 		tenant.Use(middleware.TenantMiddleware())
 		tenant.Use(middleware.RBACMiddleware())

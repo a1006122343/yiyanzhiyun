@@ -4,7 +4,7 @@
 # ============================================================================
 
 SHELL := /bin/bash
-ROOT_DIR := $(shell pwd)
+ROOT_DIR := $(CURDIR)
 RESULT_DIR := $(ROOT_DIR)/test-results
 FRONTEND_DIR := $(ROOT_DIR)/src/frontend
 BACKEND_DIR := $(ROOT_DIR)/src/backend
@@ -248,7 +248,7 @@ backend-install-tools:
 .PHONY: docker-up
 docker-up:
 	@echo -e "$(COLOR_CYAN)启动 Docker 开发环境（MySQL + Backend + Nginx）...$(COLOR_RESET)"
-	@cd $(ROOT_DIR) && docker compose -f deploy/docker compose.yml up -d
+	@cd $(ROOT_DIR) && docker compose -f deploy/docker-compose.yml up -d
 	@echo -e "$(COLOR_GREEN)Docker 开发环境已启动$(COLOR_RESET)"
 	@echo ""
 	@echo "  后端 API:  http://localhost:8080/api/v1/health"
@@ -260,21 +260,21 @@ docker-up:
 .PHONY: docker-down
 docker-down:
 	@echo -e "$(COLOR_YELLOW)停止 Docker 开发环境...$(COLOR_RESET)"
-	@cd $(ROOT_DIR) && docker compose -f deploy/docker compose.yml down
+	@cd $(ROOT_DIR) && docker compose -f deploy/docker-compose.yml down
 	@echo -e "$(COLOR_GREEN)Docker 开发环境已停止$(COLOR_RESET)"
 
 .PHONY: docker-logs
 docker-logs:
-	@cd $(ROOT_DIR) && docker compose -f deploy/docker compose.yml logs -f
+	@cd $(ROOT_DIR) && docker compose -f deploy/docker-compose.yml logs -f
 
 .PHONY: docker-logs-backend
 docker-logs-backend:
-	@cd $(ROOT_DIR) && docker compose -f deploy/docker compose.yml logs -f backend
+	@cd $(ROOT_DIR) && docker compose -f deploy/docker-compose.yml logs -f backend
 
 .PHONY: docker-rebuild
 docker-rebuild:
 	@echo -e "$(COLOR_CYAN)重新构建并启动后端...$(COLOR_RESET)"
-	@cd $(ROOT_DIR) && docker compose -f deploy/docker compose.yml up -d --build backend
+	@cd $(ROOT_DIR) && docker compose -f deploy/docker-compose.yml up -d --build backend
 	@echo -e "$(COLOR_GREEN)后端重建完成$(COLOR_RESET)"
 
 # ============================================================================

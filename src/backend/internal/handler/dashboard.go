@@ -8,13 +8,13 @@ package handler
 import "github.com/gin-gonic/gin"
 
 // GetDashboardIndicators 获取核心指标
-func GetDashboardIndicators(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func GetDashboardIndicators(c *gin.Context) { NotImplemented(c) }
 
 // ListAlerts 预警列表
-func ListAlerts(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func ListAlerts(c *gin.Context) { NotImplemented(c) }
 
 // GetBudgetDetail 预算明细
-func GetBudgetDetail(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func GetBudgetDetail(c *gin.Context) { NotImplemented(c) }
 
 // GetTrend 趋势数据
-func GetTrend(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func GetTrend(c *gin.Context) { NotImplemented(c) }

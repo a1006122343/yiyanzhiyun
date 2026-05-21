@@ -12,6 +12,7 @@ type Config struct {
 	JWT      JWTConfig      `yaml:"jwt"`      // JWT 鉴权配置
 	WeCom    WeComConfig    `yaml:"wecom"`    // 企业微信集成配置
 	Log      LogConfig      `yaml:"log"`      // 日志配置
+	CORS     CORSConfig     `yaml:"cors"`     // 跨域配置
 }
 
 // ServerConfig 服务器配置
@@ -28,15 +29,16 @@ type DatabaseConfig struct {
 	Password string `yaml:"password"`  // 数据库密码
 	Name     string `yaml:"name"`      // 数据库名称
 
-	MaxIdleConns    int `yaml:"max_idle_conns"`     // 最大空闲连接数
-	MaxOpenConns    int `yaml:"max_open_conns"`     // 最大打开连接数
-	ConnMaxLifetime int `yaml:"conn_max_lifetime"`  // 连接最大存活时间（秒）
+	LogLevel        string `yaml:"log_level"`         // GORM 日志级别：silent / error / warn / info
+	MaxIdleConns    int    `yaml:"max_idle_conns"`    // 最大空闲连接数
+	MaxOpenConns    int    `yaml:"max_open_conns"`    // 最大打开连接数
+	ConnMaxLifetime int    `yaml:"conn_max_lifetime"` // 连接最大存活时间（秒）
 }
 
 // JWTConfig JWT 鉴权配置
 type JWTConfig struct {
-	Secret     string `yaml:"secret"`      // JWT 签名密钥
-	ExpireHour int    `yaml:"expire_hours"` // Token 过期时间（小时）
+	Secret      string `yaml:"secret"`       // JWT 签名密钥
+	ExpireHours int    `yaml:"expire_hours"` // Token 过期时间（小时）
 }
 
 // WeComConfig 企业微信配置
@@ -44,6 +46,11 @@ type WeComConfig struct {
 	CorpID    string `yaml:"corp_id"`    // 企业微信 CorpID
 	AgentID   int    `yaml:"agent_id"`   // 企业微信应用 AgentID
 	AppSecret string `yaml:"app_secret"` // 企业微信应用 Secret
+}
+
+// CORSConfig 跨域配置
+type CORSConfig struct {
+	AllowOrigins []string `yaml:"allow_origins"` // 允许的跨域来源，为空时允许所有
 }
 
 // LogConfig 日志配置

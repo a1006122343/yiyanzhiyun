@@ -8,49 +8,49 @@ package handler
 import "github.com/gin-gonic/gin"
 
 // ListUsers 用户列表
-func ListUsers(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func ListUsers(c *gin.Context) { NotImplemented(c) }
 
 // CreateUser 创建用户
-func CreateUser(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func CreateUser(c *gin.Context) { NotImplemented(c) }
 
 // UpdateUser 编辑用户
-func UpdateUser(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func UpdateUser(c *gin.Context) { NotImplemented(c) }
 
 // DisableUser 禁用用户
-func DisableUser(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func DisableUser(c *gin.Context) { NotImplemented(c) }
 
 // ListRoles 角色列表
-func ListRoles(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func ListRoles(c *gin.Context) { NotImplemented(c) }
 
 // UpdateRoles 更新角色权限
-func UpdateRoles(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func UpdateRoles(c *gin.Context) { NotImplemented(c) }
 
 // ListDepartments 部门列表
-func ListDepartments(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func ListDepartments(c *gin.Context) { NotImplemented(c) }
 
 // CreateDepartment 创建部门
-func CreateDepartment(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func CreateDepartment(c *gin.Context) { NotImplemented(c) }
 
 // UpdateDepartment 编辑部门
-func UpdateDepartment(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func UpdateDepartment(c *gin.Context) { NotImplemented(c) }
 
 // GetApprovalFlow 获取审批流配置
-func GetApprovalFlow(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func GetApprovalFlow(c *gin.Context) { NotImplemented(c) }
 
 // UpdateApprovalFlow 更新审批流配置
-func UpdateApprovalFlow(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func UpdateApprovalFlow(c *gin.Context) { NotImplemented(c) }
 
 // ListSubjects 科目列表
-func ListSubjects(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func ListSubjects(c *gin.Context) { NotImplemented(c) }
 
 // UpdateSubjects 更新科目配置
-func UpdateSubjects(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func UpdateSubjects(c *gin.Context) { NotImplemented(c) }
 
 // ListAuditLogs 操作日志
-func ListAuditLogs(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func ListAuditLogs(c *gin.Context) { NotImplemented(c) }
 
 // GetAPIConfig 接口配置
-func GetAPIConfig(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func GetAPIConfig(c *gin.Context) { NotImplemented(c) }
 
 // UpdateAPIConfig 更新接口配置
-func UpdateAPIConfig(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func UpdateAPIConfig(c *gin.Context) { NotImplemented(c) }

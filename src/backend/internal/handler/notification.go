@@ -8,7 +8,7 @@ package handler
 import "github.com/gin-gonic/gin"
 
 // ListNotifications 消息列表
-func ListNotifications(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func ListNotifications(c *gin.Context) { NotImplemented(c) }
 
 // MarkNotificationRead 标记已读
-func MarkNotificationRead(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func MarkNotificationRead(c *gin.Context) { NotImplemented(c) }

@@ -8,19 +8,19 @@ package handler
 import "github.com/gin-gonic/gin"
 
 // ListHostedClients 托管客户列表
-func ListHostedClients(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func ListHostedClients(c *gin.Context) { NotImplemented(c) }
 
 // SwitchHostedClient 切换托管客户
-func SwitchHostedClient(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func SwitchHostedClient(c *gin.Context) { NotImplemented(c) }
 
 // SubmitHostedOperation 提交托管操作
-func SubmitHostedOperation(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func SubmitHostedOperation(c *gin.Context) { NotImplemented(c) }
 
 // CompleteHostedOperation 直接完成
-func CompleteHostedOperation(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func CompleteHostedOperation(c *gin.Context) { NotImplemented(c) }
 
 // ListHostedLogs 托管操作日志
-func ListHostedLogs(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func ListHostedLogs(c *gin.Context) { NotImplemented(c) }
 
 // GetHostedDailyReport 托管日报
-func GetHostedDailyReport(c *gin.Context) { c.JSON(200, gin.H{"message": "not implemented"}) }
+func GetHostedDailyReport(c *gin.Context) { NotImplemented(c) }
