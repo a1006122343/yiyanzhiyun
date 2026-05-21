@@ -6,7 +6,7 @@ database:
   host: 127.0.0.1
   port: 3306
   user: yiyan
-  password: CHANGE_ME   # 生产环境通过环境变量 DB_PASSWORD 覆盖
+  password: yiyan123    # 开发环境与 docker-compose 一致；生产环境通过环境变量 DB_PASSWORD 覆盖
   name: yiyanzhiyun
   log_level: info       # silent / error / warn / info
   max_idle_conns: 10
