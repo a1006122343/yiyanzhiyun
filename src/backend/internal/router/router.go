@@ -6,7 +6,10 @@
 package router
 
 import (
+	"fmt"
+
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"yiyan-backend/internal/handler"
 	"yiyan-backend/internal/middleware"
@@ -16,7 +19,9 @@ import (
 //
 // @param r *gin.Engine Gin 引擎实例
 // @param jwtSecret string JWT 签名密钥
-func RegisterRoutes(r *gin.Engine, jwtSecret string) {
+// @param db *gorm.DB 数据库实例（用于初始化 Casbin Enforcer）
+// @return error 路由注册或 Casbin 初始化失败时返回错误
+func RegisterRoutes(r *gin.Engine, jwtSecret string, db *gorm.DB) error {
 	// 健康检查端点（无需认证）
 	r.GET("/api/v1/health", handler.HealthCheck)
 
@@ -46,12 +51,18 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string) {
 			platform.PUT("/config", handler.UpdatePlatformConfig)
 		}
 
+		// 初始化 Casbin 执行器（在路由注册时完成预加载，确保中间件使用时已就绪）
+		enf := middleware.NewEnforcerFactory(db)
+		if _, err := enf.GetEnforcer(); err != nil {
+			return fmt.Errorf("casbin Enforcer 初始化失败: %w", err)
+		}
+
 		// 租户路由 — R1-R9
 		tenant := api.Group("")
 		tenant.Use(middleware.AuthMiddleware(jwtSecret))
 		tenant.Use(middleware.LevelMiddleware())
 		tenant.Use(middleware.TenantMiddleware())
-		tenant.Use(middleware.RBACMiddleware())
+		tenant.Use(middleware.RBACMiddleware(enf))
 		{
 			// F0 认证
 			tenant.PUT("/auth/password", handler.ChangePassword)
@@ -156,4 +167,5 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string) {
 			tenant.GET("/hosted/daily-report", handler.GetHostedDailyReport)
 		}
 	}
+	return nil
 }

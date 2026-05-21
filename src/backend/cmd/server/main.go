@@ -30,14 +30,15 @@ func main() {
 	gin.SetMode(cfg.Server.Mode)
 
 	db := InitDB(cfg.Database)
-	_ = db // 预留：后续注入 Repository 层使用
 
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(middleware.CORS(cfg.CORS))
 	r.Use(middleware.Logger())
 
-	router.RegisterRoutes(r, cfg.JWT.Secret)
+	if err := router.RegisterRoutes(r, cfg.JWT.Secret, db); err != nil {
+		logFatal("路由注册失败", err)
+	}
 
 	addr := fmt.Sprintf(":%d", cfg.Server.Port)
 	slog.Info("服务器启动", "addr", addr)

@@ -46,6 +46,86 @@ CREATE TABLE IF NOT EXISTS platform_config (
     updated_at   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间'
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台配置';
 
+-- 1.4 Casbin 策略表（平台层全局角色权限，R0-R9 策略全量在此）
+CREATE TABLE IF NOT EXISTS casbin_rule (
+    id      BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    ptype   VARCHAR(10)     NOT NULL DEFAULT 'p' COMMENT '策略类型',
+    v0      VARCHAR(50)     NULL COMMENT 'sub (角色)',
+    v1      VARCHAR(200)    NULL COMMENT 'obj (资源路径)',
+    v2      VARCHAR(50)     NULL COMMENT 'act (操作)',
+    v3      VARCHAR(50)     NULL,
+    v4      VARCHAR(50)     NULL,
+    v5      VARCHAR(50)     NULL,
+    INDEX idx_ptype (ptype),
+    INDEX idx_v0 (v0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Casbin策略（平台层）';
+
+INSERT INTO casbin_rule (ptype, v0, v1, v2) VALUES
+    -- R0 服务商
+    ('p', 'R0', '/api/v1/platform/*', '(GET|POST|PUT|DELETE)'),
+    -- R1 项目经理
+    ('p', 'R1', '/api/v1/projects', 'POST'),
+    ('p', 'R1', '/api/v1/projects/*', '(GET|PUT)'),
+    ('p', 'R1', '/api/v1/projects/*/approve', 'POST'),
+    ('p', 'R1', '/api/v1/projects/*/suspend', 'POST'),
+    ('p', 'R1', '/api/v1/projects/*/resume', 'POST'),
+    ('p', 'R1', '/api/v1/projects/*/complete', 'POST'),
+    ('p', 'R1', '/api/v1/timesheets/*/approve', 'PUT'),
+    ('p', 'R1', '/api/v1/timesheets/*/reject', 'PUT'),
+    ('p', 'R1', '/api/v1/timesheets/*', 'GET'),
+    -- R2 研发人员
+    ('p', 'R2', '/api/v1/timesheets', 'POST'),
+    ('p', 'R2', '/api/v1/timesheets/*', '(GET|PUT)'),
+    ('p', 'R2', '/api/v1/timesheets/*/submit', 'PUT'),
+    ('p', 'R2', '/api/v1/timesheets/*/withdraw', 'PUT'),
+    ('p', 'R2', '/api/v1/projects', 'GET'),
+    ('p', 'R2', '/api/v1/materials/requisitions', 'POST'),
+    ('p', 'R2', '/api/v1/materials/equipment-usage', 'POST'),
+    -- R3 财务专员
+    ('p', 'R3', '/api/v1/expenses/*', '(GET|POST|PUT)'),
+    ('p', 'R3', '/api/v1/ledgers/*', '(GET|POST|PUT)'),
+    ('p', 'R3', '/api/v1/expenses/monthly-salary', 'POST'),
+    ('p', 'R3', '/api/v1/expenses/monthly-salary/*', '(GET|PUT)'),
+    ('p', 'R3', '/api/v1/timesheets/import', 'POST'),
+    ('p', 'R3', '/api/v1/timesheets/statistics', 'GET'),
+    ('p', 'R3', '/api/v1/materials/requisitions/import', 'POST'),
+    ('p', 'R3', '/api/v1/materials/equipment-usage/import', 'POST'),
+    ('p', 'R3', '/api/v1/materials/intangible/*', '(GET|POST|PUT)'),
+    -- R4 老板
+    ('p', 'R4', '/api/v1/dashboard/*', 'GET'),
+    ('p', 'R4', '/api/v1/projects', 'GET'),
+    ('p', 'R4', '/api/v1/expenses/*', 'GET'),
+    ('p', 'R4', '/api/v1/ledgers/*', 'GET'),
+    -- R5 系统管理员
+    ('p', 'R5', '/api/v1/admin/*', '(GET|POST|PUT)'),
+    -- R6 仓库管理员
+    ('p', 'R6', '/api/v1/materials/requisitions/*', '(GET|PUT)'),
+    ('p', 'R6', '/api/v1/materials/catalog/*', '(GET|POST|PUT)'),
+    ('p', 'R6', '/api/v1/materials/returns', 'POST'),
+    ('p', 'R6', '/api/v1/materials/requisitions/import', 'POST'),
+    -- R7 DevOps
+    ('p', 'R7', '/api/v1/expenses/manual', 'POST'),
+    -- R8 HR
+    ('p', 'R8', '/api/v1/admin/users/*', 'GET'),
+    -- R9 托管咨询师
+    ('p', 'R9', '/api/v1/projects/*', '(GET|POST|PUT)'),
+    ('p', 'R9', '/api/v1/timesheets/*', '(GET|POST|PUT)'),
+    ('p', 'R9', '/api/v1/expenses/*', '(GET|POST|PUT)'),
+    ('p', 'R9', '/api/v1/ledgers/*', '(GET|POST|PUT)'),
+    ('p', 'R9', '/api/v1/materials/*', '(GET|POST|PUT)'),
+    ('p', 'R9', '/api/v1/hosted/*', '(GET|POST)'),
+    ('p', 'R9', '/api/v1/admin/*', 'GET'),
+    -- 通知 - 所有角色可查看
+    ('p', 'R1', '/api/v1/notifications', 'GET'),
+    ('p', 'R2', '/api/v1/notifications', 'GET'),
+    ('p', 'R3', '/api/v1/notifications', 'GET'),
+    ('p', 'R4', '/api/v1/notifications', 'GET'),
+    ('p', 'R5', '/api/v1/notifications', 'GET'),
+    ('p', 'R6', '/api/v1/notifications', 'GET'),
+    ('p', 'R7', '/api/v1/notifications', 'GET'),
+    ('p', 'R8', '/api/v1/notifications', 'GET'),
+    ('p', 'R9', '/api/v1/notifications', 'GET');
+
 -- ============================================================================
 -- 2. 租户模板 Schema（每个企业一个独立 Schema: tenant_{enterprise_id}）
 -- ============================================================================

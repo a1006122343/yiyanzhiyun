@@ -186,13 +186,3 @@ func TenantMiddleware() gin.HandlerFunc {
 		c.Next()
 	}
 }
-
-// RBACMiddleware 返回 Casbin 权限中间件
-//
-// @return gin.HandlerFunc 中间件处理器
-func RBACMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		// TODO: 集成 Casbin
-		c.Next()
-	}
-}

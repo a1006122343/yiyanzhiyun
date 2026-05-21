@@ -28,6 +28,7 @@ const (
 const (
 	ErrCodeMissingEnterpriseID = 5001 + iota // 缺少企业ID
 	ErrCodeInvalidEnterpriseID               // 企业ID类型无效
+	ErrCodeRBACEngineError                   // 权限引擎内部错误
 )
 
 const (
