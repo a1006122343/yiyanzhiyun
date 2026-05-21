@@ -23,11 +23,11 @@ type ServerConfig struct {
 
 // DatabaseConfig 数据库配置
 type DatabaseConfig struct {
-	Host     string `yaml:"host"`      // 数据库主机地址
-	Port     int    `yaml:"port"`      // 数据库端口
-	User     string `yaml:"user"`      // 数据库用户
-	Password string `yaml:"password"`  // 数据库密码
-	Name     string `yaml:"name"`      // 数据库名称
+	Host     string `yaml:"host"`     // 数据库主机地址
+	Port     int    `yaml:"port"`     // 数据库端口
+	User     string `yaml:"user"`     // 数据库用户
+	Password string `yaml:"password"` // 数据库密码
+	Name     string `yaml:"name"`     // 数据库名称
 
 	LogLevel        string `yaml:"log_level"`         // GORM 日志级别：silent / error / warn / info
 	MaxIdleConns    int    `yaml:"max_idle_conns"`    // 最大空闲连接数
@@ -55,9 +55,9 @@ type CORSConfig struct {
 
 // LogConfig 日志配置
 type LogConfig struct {
-	Level    string `yaml:"level"`      // 日志级别：debug / info / warn / error
-	Format   string `yaml:"format"`     // 日志格式：json / text
-	Output   string `yaml:"output"`     // 输出目标：file / stdout / both
-	FilePath string `yaml:"file_path"`  // 文件日志路径
-	MaxAge   int    `yaml:"max_age"`    // 日志保留天数
+	Level    string `yaml:"level"`     // 日志级别：debug / info / warn / error
+	Format   string `yaml:"format"`    // 日志格式：json / text
+	Output   string `yaml:"output"`    // 输出目标：file / stdout / both
+	FilePath string `yaml:"file_path"` // 文件日志路径
+	MaxAge   int    `yaml:"max_age"`   // 日志保留天数
 }
