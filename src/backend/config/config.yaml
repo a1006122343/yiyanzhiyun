@@ -6,6 +6,8 @@ database:
   host: 127.0.0.1
   port: 3306
   user: yiyan
+  # ⚠️ 开发环境专用密码，与 docker-compose.yml 中 MYSQL_PASSWORD 一致。
+  # 生产部署必须通过环境变量 DB_PASSWORD 覆盖，切勿将真实密码提交到 Git。
   password: yiyan123    # 开发环境与 docker-compose 一致；生产环境通过环境变量 DB_PASSWORD 覆盖
   name: yiyanzhiyun
   log_level: info       # silent / error / warn / info

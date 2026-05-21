@@ -13,6 +13,8 @@ services:
       MYSQL_DATABASE: yiyanzhiyun
       MYSQL_USER: yiyan
       MYSQL_PASSWORD: yiyan123
+    # ⚠️ 开发环境限定：MySQL 暴露到所有网络接口仅供本地 Navicat 等开发工具直连。
+    # 请勿在公共网络环境下使用此配置，生产部署应改为 127.0.0.1:3306:3306 或使用 SSH 隧道。
     ports:
       - "0.0.0.0:3306:3306"
     volumes:

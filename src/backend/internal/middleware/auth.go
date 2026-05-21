@@ -6,6 +6,8 @@
 package middleware
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"net/http"
 	"strings"
 	"time"
@@ -29,18 +31,29 @@ type JWTClaims struct {
 
 // GenerateToken 签发 JWT Token
 //
-// 功能描述：根据用户认证信息生成 JWT 签名 Token，用于后续请求鉴权
+// 功能描述：根据用户认证信息生成 JWT 签名 Token，用于后续请求鉴权。
+// 函数内部会创建 claims 的副本以避免污染调用方，并自动生成 JWT ID (jti)。
 // @param jwtSecret string JWT 签名密钥
-// @param claims *JWTClaims 用户认证载荷（UserID、EnterpriseID、Role、Level）
+// @param claims *JWTClaims 用户认证载荷（UserID、EnterpriseID、Role、Level），不会被修改
 // @param expireHours int Token 过期时间（小时）
 // @return string 签发的 JWT Token 字符串
 // @return error 签发失败时返回错误
 func GenerateToken(jwtSecret string, claims *JWTClaims, expireHours int) (string, error) {
 	now := time.Now()
-	claims.IssuedAt = jwt.NewNumericDate(now)
-	claims.ExpiresAt = jwt.NewNumericDate(now.Add(time.Duration(expireHours) * time.Hour))
 
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	// 生成 JWT ID，用于支持后续 Token 撤销/黑名单
+	jti, err := generateJWTID()
+	if err != nil {
+		return "", err
+	}
+
+	// 创建 claims 副本，避免修改调用方传入的原始结构体
+	c := *claims
+	c.IssuedAt = jwt.NewNumericDate(now)
+	c.ExpiresAt = jwt.NewNumericDate(now.Add(time.Duration(expireHours) * time.Hour))
+	c.ID = jti
+
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, &c)
 	signedToken, err := token.SignedString([]byte(jwtSecret))
 	if err != nil {
 		return "", err
@@ -48,23 +61,27 @@ func GenerateToken(jwtSecret string, claims *JWTClaims, expireHours int) (string
 	return signedToken, nil
 }
 
+// generateJWTID 生成 JWT 唯一标识符
+//
+// 功能描述：使用加密级随机数生成 16 字节的 JWT ID (jti)，用于 Token 唯一标识和撤销管理
+// @return string 32 字符的十六进制 JWT ID
+// @return error 随机数生成失败时返回错误
+func generateJWTID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
 // AuthMiddleware 返回 JWT 鉴权中间件
 //
 // 功能描述：校验请求头中的 Bearer Token，提取用户认证信息注入 gin.Context。
-// 支持通过 skipPaths 参数指定跳过鉴权的路径前缀（如健康检查、登录等公开端点）。
+// 公开端点（如登录、健康检查）应通过路由分组方式在注册时不挂载此中间件来实现鉴权豁免。
 // @param jwtSecret string JWT 签名密钥
-// @param skipPaths ...string 可选参数，需要跳过鉴权的路径前缀列表
 // @return gin.HandlerFunc 中间件处理器
-func AuthMiddleware(jwtSecret string, skipPaths ...string) gin.HandlerFunc {
+func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 公开路由跳过：检查当前请求路径是否匹配 skipPaths 中的任意前缀
-		requestPath := c.Request.URL.Path
-		for _, prefix := range skipPaths {
-			if strings.HasPrefix(requestPath, prefix) {
-				c.Next()
-				return
-			}
-		}
 
 		authHeader := c.GetHeader("Authorization")
 		if authHeader == "" {
@@ -113,7 +130,7 @@ func AuthMiddleware(jwtSecret string, skipPaths ...string) gin.HandlerFunc {
 // LevelMiddleware 返回层级检查中间件
 //
 // 功能描述：校验 JWT.level 与请求路径是否匹配
-//（platform 路由仅限 level=platform，tenant 路由仅限 level=tenant）
+// （platform 路由仅限 level=platform，tenant 路由仅限 level=tenant）
 // @return gin.HandlerFunc 中间件处理器，层级不匹配时返回 403
 func LevelMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
