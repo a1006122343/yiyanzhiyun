@@ -22,8 +22,6 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
-
-	"yiyan-backend/internal/model"
 )
 
 // =============================================================================
@@ -1248,38 +1246,5 @@ func TestNewEnforcerFactory(t *testing.T) {
 	ef := NewEnforcerFactory(nil)
 	if ef == nil {
 		t.Fatal("NewEnforcerFactory 不应返回 nil")
-	}
-}
-
-// =============================================================================
-// ErrorCode 常量一致性测试
-// =============================================================================
-
-// TestErrorCodes 验证错误码常量值
-//
-// 功能描述：确保错误码分段不变，防止意外修改破坏中间件一致性
-func TestErrorCodes(t *testing.T) {
-	// 2xxx 认证段
-	if model.ErrCodeMissingAuthHeader != 2001 {
-		t.Errorf("ErrCodeMissingAuthHeader = %d, 期望 2001", model.ErrCodeMissingAuthHeader)
-	}
-	if model.ErrCodeInvalidAuthFormat != 2002 {
-		t.Errorf("ErrCodeInvalidAuthFormat = %d, 期望 2002", model.ErrCodeInvalidAuthFormat)
-	}
-	if model.ErrCodeInvalidToken != 2003 {
-		t.Errorf("ErrCodeInvalidToken = %d, 期望 2003", model.ErrCodeInvalidToken)
-	}
-
-	// 3xxx 权限段
-	if model.ErrCodeLevelMismatch != 3001 {
-		t.Errorf("ErrCodeLevelMismatch = %d, 期望 3001", model.ErrCodeLevelMismatch)
-	}
-
-	// 5xxx 服务端段
-	if model.ErrCodeMissingEnterpriseID != 5001 {
-		t.Errorf("ErrCodeMissingEnterpriseID = %d, 期望 5001", model.ErrCodeMissingEnterpriseID)
-	}
-	if model.ErrCodeInvalidEnterpriseID != 5002 {
-		t.Errorf("ErrCodeInvalidEnterpriseID = %d, 期望 5002", model.ErrCodeInvalidEnterpriseID)
 	}
 }

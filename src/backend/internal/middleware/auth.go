@@ -95,11 +95,7 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 			logger.FromContext(c).Warn("AuthMiddleware：缺少 Authorization 头",
 				"client_ip", c.ClientIP(),
 			)
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"code":    model.ErrCodeMissingAuthHeader,
-				"message": "缺少 Authorization 头",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, model.NewErrorResponse(model.ErrCodeMissingAuthHeader, model.ErrorMessage(model.ErrCodeMissingAuthHeader)))
 			return
 		}
 
@@ -108,11 +104,7 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 			logger.FromContext(c).Warn("AuthMiddleware：Authorization 格式无效",
 				"client_ip", c.ClientIP(),
 			)
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"code":    model.ErrCodeInvalidAuthFormat,
-				"message": "Authorization 格式无效",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, model.NewErrorResponse(model.ErrCodeInvalidAuthFormat, model.ErrorMessage(model.ErrCodeInvalidAuthFormat)))
 			return
 		}
 
@@ -128,11 +120,7 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 				"client_ip", c.ClientIP(),
 				"error", err,
 			)
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"code":    model.ErrCodeInvalidToken,
-				"message": "Token 无效或已过期",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, model.NewErrorResponse(model.ErrCodeInvalidToken, model.ErrorMessage(model.ErrCodeInvalidToken)))
 			return
 		}
 
@@ -159,22 +147,14 @@ func LevelMiddleware() gin.HandlerFunc {
 			logger.FromContext(c).Warn("LevelMiddleware：非平台用户尝试访问平台接口",
 				"user_level", level,
 			)
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-				"code":    model.ErrCodeLevelMismatch,
-				"message": "非平台用户无法访问",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusForbidden, model.NewErrorResponse(model.ErrCodeLevelMismatch, "非平台用户无法访问"))
 			return
 		}
 		if !isPlatformPath && level == "platform" {
 			logger.FromContext(c).Warn("LevelMiddleware：平台用户尝试访问业务接口",
 				"user_level", level,
 			)
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-				"code":    model.ErrCodeLevelMismatch,
-				"message": "平台用户无法访问业务接口",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusForbidden, model.NewErrorResponse(model.ErrCodeLevelMismatch, "平台用户无法访问业务接口"))
 			return
 		}
 		c.Next()
@@ -194,11 +174,7 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 			logger.FromContext(c).Error("TenantMiddleware：缺少 enterprise_id",
 				"client_ip", c.ClientIP(),
 			)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-				"code":    model.ErrCodeMissingEnterpriseID,
-				"message": "缺少企业ID",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusInternalServerError, model.NewErrorResponse(model.ErrCodeMissingEnterpriseID, "缺少企业ID"))
 			return
 		}
 		eid, ok := enterpriseID.(string)
@@ -206,11 +182,7 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 			logger.FromContext(c).Error("TenantMiddleware：enterprise_id 类型无效",
 				"actual_type", enterpriseID,
 			)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-				"code":    model.ErrCodeInvalidEnterpriseID,
-				"message": "企业ID类型无效",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusInternalServerError, model.NewErrorResponse(model.ErrCodeInvalidEnterpriseID, "企业ID类型无效"))
 			return
 		}
 
@@ -219,11 +191,7 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 			logger.FromContext(c).Error("TenantMiddleware：enterprise_id 包含非法字符",
 				"enterprise_id", eid,
 			)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-				"code":    model.ErrCodeInvalidEnterpriseID,
-				"message": "企业ID包含非法字符",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusInternalServerError, model.NewErrorResponse(model.ErrCodeInvalidEnterpriseID, "企业ID包含非法字符"))
 			return
 		}
 
@@ -236,11 +204,7 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 				"enterprise_id", eid,
 				"error", tx.Error,
 			)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-				"code":    model.ErrCodeSchemaSwitchFailed,
-				"message": "Schema 切换失败",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusInternalServerError, model.NewErrorResponse(model.ErrCodeSchemaSwitchFailed, "Schema 切换失败"))
 			return
 		}
 
@@ -252,11 +216,7 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 				"schema_name", schemaName,
 				"error", err,
 			)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-				"code":    model.ErrCodeSchemaSwitchFailed,
-				"message": "Schema 切换失败",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusInternalServerError, model.NewErrorResponse(model.ErrCodeSchemaSwitchFailed, "Schema 切换失败"))
 			return
 		}
 

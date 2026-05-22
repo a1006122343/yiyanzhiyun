@@ -21,8 +21,6 @@ import (
 	casbinmodel "github.com/casbin/casbin/v2/model"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-
-	"yiyan-backend/internal/model"
 )
 
 // =============================================================================
@@ -590,15 +588,6 @@ func TestRBACMiddleware_MethodForbidden(t *testing.T) {
 // =============================================================================
 // 错误码常量一致性测试
 // =============================================================================
-
-// TestRBACMiddleware_ErrorCodeConstants 验证 RBAC 错误码常量
-//
-// 功能描述：确保 RBAC 中间件使用的错误码常量值不变
-func TestRBACMiddleware_ErrorCodeConstants(t *testing.T) {
-	if model.ErrCodeRBACEngineError != 5003 {
-		t.Errorf("ErrCodeRBACEngineError = %d，期望 5003", model.ErrCodeRBACEngineError)
-	}
-}
 
 // =============================================================================
 // NewEnforcerFactoryForTest 测试

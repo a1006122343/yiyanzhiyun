@@ -19,11 +19,7 @@ import (
 // @param c *gin.Context Gin 请求上下文
 // @return 200 { message: "not implemented" }
 func NotImplemented(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
-		"code":    model.ErrCodeNotImplemented,
-		"message": "功能尚未实现",
-		"data":    nil,
-	})
+	c.JSON(http.StatusOK, model.NewErrorResponse(model.ErrCodeNotImplemented, model.ErrorMessage(model.ErrCodeNotImplemented)))
 }
 
 // Success 返回成功响应
@@ -31,11 +27,7 @@ func NotImplemented(c *gin.Context) {
 // @param c *gin.Context Gin 请求上下文
 // @param data interface{} 响应数据
 func Success(c *gin.Context, data interface{}) {
-	c.JSON(http.StatusOK, gin.H{
-		"code":    model.SuccessCode,
-		"message": "成功",
-		"data":    data,
-	})
+	c.JSON(http.StatusOK, model.NewSuccessResponse(data))
 }
 
 // Error 返回错误响应
@@ -45,9 +37,5 @@ func Success(c *gin.Context, data interface{}) {
 // @param code int 业务错误码
 // @param message string 错误描述
 func Error(c *gin.Context, httpStatus int, code int, message string) {
-	c.JSON(httpStatus, gin.H{
-		"code":    code,
-		"message": message,
-		"data":    nil,
-	})
+	c.JSON(httpStatus, model.NewErrorResponse(code, message))
 }

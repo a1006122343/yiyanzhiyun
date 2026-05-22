@@ -125,11 +125,7 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 		role, exists := c.Get("role")
 		if !exists || role == "" {
 			logger.FromContext(c).Warn("RBACMiddleware：缺少角色信息")
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-				"code":    model.ErrCodeLevelMismatch,
-				"message": "缺少角色信息",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusForbidden, model.NewErrorResponse(model.ErrCodeRBACMissingRole, model.ErrorMessage(model.ErrCodeRBACMissingRole)))
 			return
 		}
 
@@ -138,11 +134,7 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 			logger.FromContext(c).Warn("RBACMiddleware：角色信息无效",
 				"role_type", role,
 			)
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-				"code":    model.ErrCodeLevelMismatch,
-				"message": "角色信息无效",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusForbidden, model.NewErrorResponse(model.ErrCodeRBACRoleInvalid, model.ErrorMessage(model.ErrCodeRBACRoleInvalid)))
 			return
 		}
 
@@ -154,11 +146,7 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 			logger.FromContext(c).Error("RBACMiddleware：权限引擎未就绪",
 				"error", err,
 			)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-				"code":    model.ErrCodeRBACEngineError,
-				"message": "权限引擎未就绪",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusInternalServerError, model.NewErrorResponse(model.ErrCodeRBACEngineError, "权限引擎未就绪"))
 			return
 		}
 
@@ -170,11 +158,7 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 				"method", method,
 				"error", err,
 			)
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-				"code":    model.ErrCodeRBACEngineError,
-				"message": "权限校验失败",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusInternalServerError, model.NewErrorResponse(model.ErrCodeRBACEngineError, "权限校验失败"))
 			return
 		}
 
@@ -184,11 +168,7 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 				"path", path,
 				"method", method,
 			)
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-				"code":    model.ErrCodeLevelMismatch,
-				"message": "无权访问该资源",
-				"data":    nil,
-			})
+			c.AbortWithStatusJSON(http.StatusForbidden, model.NewErrorResponse(model.ErrCodeRBACDenied, model.ErrorMessage(model.ErrCodeRBACDenied)))
 			return
 		}
 
