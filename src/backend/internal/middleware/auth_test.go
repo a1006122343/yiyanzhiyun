@@ -12,12 +12,16 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
 
 	"yiyan-backend/internal/model"
 )
@@ -757,60 +761,49 @@ func TestLevelMiddleware_HealthCheck(t *testing.T) {
 }
 
 // =============================================================================
-// TenantMiddleware 测试
+// TenantMiddleware 测试辅助
 // =============================================================================
 
-// TestTenantMiddleware_Normal 测试正常注入 schema_name
+// newMockGormDB 创建用于测试的 sqlmock GORM DB
 //
-// 功能描述：覆盖路径 T3，验证 enterprise_id 存在且为 string 时正确注入 schema_name，放行返回 200
-func TestTenantMiddleware_Normal(t *testing.T) {
-	c, w := setupTestContext("GET", "/api/v1/projects", nil)
-	c.Set("enterprise_id", "ent001")
-
-	mid := TenantMiddleware()
-	mid(c)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("期望状态码 200，实际: %d", w.Code)
+// 功能描述：创建基于 go-sqlmock 和 MySQL driver 的 GORM DB 实例，
+// 用于精确控制 Begin/Exec/Commit/Rollback 行为，验证中间件的数据库交互。
+// @param t *testing.T 测试实例
+// @return *gorm.DB GORM 数据库实例
+// @return sqlmock.Sqlmock 用于设置期望的 mock 接口
+// @return func() 清理函数（关闭 sqlDB 连接）
+func newMockGormDB(t *testing.T) (*gorm.DB, sqlmock.Sqlmock, func()) {
+	t.Helper()
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("创建 sqlmock 失败: %v", err)
 	}
 
-	schema, exists := c.Get("schema_name")
-	if !exists {
-		t.Fatal("schema_name 应被注入")
+	gormDB, err := gorm.Open(mysql.New(mysql.Config{
+		Conn:                      sqlDB,
+		SkipInitializeWithVersion: true,
+	}), &gorm.Config{})
+	if err != nil {
+		sqlDB.Close()
+		t.Fatalf("创建 GORM DB 失败: %v", err)
 	}
-	if schema != "tenant_ent001" {
-		t.Errorf("schema_name = %q, 期望 %q", schema, "tenant_ent001")
-	}
+
+	return gormDB, mock, func() { sqlDB.Close() }
 }
 
-// TestTenantMiddleware_NumericPrefix 测试数字前缀的 enterprise_id
-//
-// 功能描述：覆盖路径 T3，验证数字前缀 enterprise_id 正确拼接，放行返回 200
-func TestTenantMiddleware_NumericPrefix(t *testing.T) {
-	c, w := setupTestContext("GET", "/api/v1/projects", nil)
-	c.Set("enterprise_id", "123abc")
-
-	mid := TenantMiddleware()
-	mid(c)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("期望状态码 200，实际: %d", w.Code)
-	}
-
-	schema, _ := c.Get("schema_name")
-	if schema != "tenant_123abc" {
-		t.Errorf("schema_name = %q, 期望 %q", schema, "tenant_123abc")
-	}
-}
+// =============================================================================
+// TenantMiddleware 测试 — 路径 1/2/3：DB 未触及，传 nil db 安全
+// =============================================================================
 
 // TestTenantMiddleware_MissingEnterpriseID 测试缺少 enterprise_id
 //
-// 功能描述：覆盖路径 T1，验证 enterprise_id 未注入时返回 500
+// 功能描述：T1 — 覆盖路径 1（enterprise_id 缺失 → AbortWithStatusJSON(500)）
+// 黑盒等价类：不设置 enterprise_id
 func TestTenantMiddleware_MissingEnterpriseID(t *testing.T) {
 	c, w := setupTestContext("GET", "/api/v1/projects", nil)
 	// 不设置 enterprise_id
 
-	mid := TenantMiddleware()
+	mid := TenantMiddleware(nil)
 	mid(c)
 
 	if w.Code != http.StatusInternalServerError {
@@ -823,12 +816,12 @@ func TestTenantMiddleware_MissingEnterpriseID(t *testing.T) {
 
 // TestTenantMiddleware_EmptyEnterpriseID 测试 enterprise_id 为空字符串
 //
-// 功能描述：覆盖路径 T1，验证 enterprise_id 为空字符串时返回 500
+// 功能描述：T2 — 覆盖路径 1 边界值空串，验证 enterprise_id=="" 时返回 500
 func TestTenantMiddleware_EmptyEnterpriseID(t *testing.T) {
 	c, w := setupTestContext("GET", "/api/v1/projects", nil)
 	c.Set("enterprise_id", "")
 
-	mid := TenantMiddleware()
+	mid := TenantMiddleware(nil)
 	mid(c)
 
 	if w.Code != http.StatusInternalServerError {
@@ -838,12 +831,13 @@ func TestTenantMiddleware_EmptyEnterpriseID(t *testing.T) {
 
 // TestTenantMiddleware_InvalidTypeInt 测试 enterprise_id 类型错误（int）
 //
-// 功能描述：覆盖路径 T2，验证 enterprise_id 类型为 int 时返回 500
+// 功能描述：T3 — 覆盖路径 2（enterprise_id 非 string → ErrCodeInvalidEnterpriseID）
+// 黑盒等价类：int 类型
 func TestTenantMiddleware_InvalidTypeInt(t *testing.T) {
 	c, w := setupTestContext("GET", "/api/v1/projects", nil)
 	c.Set("enterprise_id", 123)
 
-	mid := TenantMiddleware()
+	mid := TenantMiddleware(nil)
 	mid(c)
 
 	if w.Code != http.StatusInternalServerError {
@@ -856,16 +850,302 @@ func TestTenantMiddleware_InvalidTypeInt(t *testing.T) {
 
 // TestTenantMiddleware_InvalidTypeNil 测试 enterprise_id 类型错误（nil）
 //
-// 功能描述：覆盖路径 T2，验证 enterprise_id 为 nil 时返回 500
+// 功能描述：T4 — 覆盖路径 2（enterprise_id 为 nil → 类型断言失败）
+// 黑盒等价类：nil 值
 func TestTenantMiddleware_InvalidTypeNil(t *testing.T) {
 	c, w := setupTestContext("GET", "/api/v1/projects", nil)
 	c.Set("enterprise_id", nil)
 
-	mid := TenantMiddleware()
+	mid := TenantMiddleware(nil)
 	mid(c)
 
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("期望状态码 500，实际: %d", w.Code)
+	}
+}
+
+// TestTenantMiddleware_InvalidCharsSpecial 测试 enterprise_id 含非法特殊字符
+//
+// 功能描述：T5 — 覆盖路径 3（正则白名单不匹配 → ErrCodeInvalidEnterpriseID）
+// 黑盒边界值：含分号 "ent;DROP" 模拟 SQL 注入尝试
+func TestTenantMiddleware_InvalidCharsSpecial(t *testing.T) {
+	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	c.Set("enterprise_id", "ent;DROP")
+
+	mid := TenantMiddleware(nil)
+	mid(c)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("期望状态码 500，实际: %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "企业ID包含非法字符") {
+		t.Errorf("期望 '企业ID包含非法字符'，实际: %s", w.Body.String())
+	}
+}
+
+// TestTenantMiddleware_InvalidCharsHyphen 测试 enterprise_id 含连字符
+//
+// 功能描述：T6 — 覆盖路径 3 边界值含连字符 "ent-001"，正则 ^[a-zA-Z0-9_]+$ 不匹配 '-'
+func TestTenantMiddleware_InvalidCharsHyphen(t *testing.T) {
+	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	c.Set("enterprise_id", "ent-001")
+
+	mid := TenantMiddleware(nil)
+	mid(c)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("期望状态码 500，实际: %d", w.Code)
+	}
+}
+
+// =============================================================================
+// TenantMiddleware 测试 — 路径 4/5/6/7/8/9：需要 DB，使用 sqlmock 精确控制
+// =============================================================================
+
+// TestTenantMiddleware_BeginFailed 测试 db.Begin() 失败
+//
+// 功能描述：T7 — 覆盖路径 4（db.Begin() 返回错误 → Rollback + ErrCodeSchemaSwitchFailed）
+// 白盒路径：sqlmock 模拟 Begin 失败
+func TestTenantMiddleware_BeginFailed(t *testing.T) {
+	gormDB, mock, cleanup := newMockGormDB(t)
+	defer cleanup()
+
+	// 模拟 Begin 返回错误
+	mock.ExpectBegin().WillReturnError(gorm.ErrInvalidTransaction)
+
+	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	c.Set("enterprise_id", "ent001")
+
+	mid := TenantMiddleware(gormDB)
+	mid(c)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("期望状态码 500，实际: %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "Schema 切换失败") {
+		t.Errorf("期望 'Schema 切换失败'，实际: %s", w.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("未满足的 mock 期望: %v", err)
+	}
+}
+
+// TestTenantMiddleware_UseFailed 测试 USE 语句执行失败
+//
+// 功能描述：T8 — 覆盖路径 5（tx.Exec("USE ...") 失败 → Rollback + ErrCodeSchemaSwitchFailed）
+// 白盒路径：sqlmock 模拟 Exec 失败
+func TestTenantMiddleware_UseFailed(t *testing.T) {
+	gormDB, mock, cleanup := newMockGormDB(t)
+	defer cleanup()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("USE tenant_ent001")).
+		WillReturnError(gorm.ErrInvalidDB)
+	mock.ExpectRollback()
+
+	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	c.Set("enterprise_id", "ent001")
+
+	mid := TenantMiddleware(gormDB)
+	mid(c)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("期望状态码 500，实际: %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "Schema 切换失败") {
+		t.Errorf("期望 'Schema 切换失败'，实际: %s", w.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("未满足的 mock 期望: %v", err)
+	}
+}
+
+// TestTenantMiddleware_CommitOnSuccess 测试正常切换 + handler 返回 200 → Commit
+//
+// 功能描述：T9 — 覆盖路径 6+8（正常 schema 切换 + handler 成功 → tx.Commit()）
+// 白盒路径：sqlmock 验证 Begin/Exec/Commit 全部被调用
+func TestTenantMiddleware_CommitOnSuccess(t *testing.T) {
+	gormDB, mock, cleanup := newMockGormDB(t)
+	defer cleanup()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("USE tenant_ent001")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	c.Set("enterprise_id", "ent001")
+
+	mid := TenantMiddleware(gormDB)
+	mid(c)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("期望状态码 200，实际: %d", w.Code)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("未满足的 mock 期望（Commit 应被调用）: %v", err)
+	}
+}
+
+// TestTenantMiddleware_RollbackOnError 测试正常切换 + handler 返回 500 → Rollback
+//
+// 功能描述：T10 — 覆盖路径 6+8（handler 返回 >=400 → tx.Rollback()）
+// 白盒路径：通过 Gin 路由注册写入 500 的 handler，验证 sqlmock Rollback 被调用
+func TestTenantMiddleware_RollbackOnError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	gormDB, mock, cleanup := newMockGormDB(t)
+	defer cleanup()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("USE tenant_ent001")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+
+	// 构造 Gin 路由链：注入 enterprise_id → TenantMiddleware → handler 返回 500
+	r := gin.New()
+	r.GET("/test",
+		func(c *gin.Context) {
+			c.Set("enterprise_id", "ent001")
+			c.Next()
+		},
+		TenantMiddleware(gormDB),
+		func(c *gin.Context) {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
+				"error": "handler error",
+			})
+		},
+	)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/test", nil)
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("期望状态码 500，实际: %d", w.Code)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("未满足的 mock 期望（Rollback 应被调用）: %v", err)
+	}
+}
+
+// TestTenantMiddleware_PanicRecovery 测试 handler panic → recover + Rollback
+//
+// 功能描述：T11 — 覆盖路径 9（handler panic → defer recover → tx.Rollback → re-panic）
+// 白盒路径：通过 Gin Recovery 中间件捕获 re-panic，验证 tx.Rollback() 被调用防止事务泄漏
+func TestTenantMiddleware_PanicRecovery(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	gormDB, mock, cleanup := newMockGormDB(t)
+	defer cleanup()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("USE tenant_ent001")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+
+	// 构造 Gin 路由：Recovery → 注入 enterprise_id → TenantMiddleware → panic handler
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.GET("/test",
+		func(c *gin.Context) {
+			c.Set("enterprise_id", "ent001")
+			c.Next()
+		},
+		TenantMiddleware(gormDB),
+		func(c *gin.Context) {
+			panic("test panic in handler")
+		},
+	)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/test", nil)
+	r.ServeHTTP(w, req)
+
+	// gin.Recovery 捕获 re-panic 后返回 500
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("期望状态码 500，实际: %d", w.Code)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("未满足的 mock 期望（Rollback 应被调用）: %v", err)
+	}
+}
+
+// TestTenantMiddleware_Normal 测试正常 schema 切换全流程
+//
+// 功能描述：T12 — 黑盒等价类有效输入，验证 schema_name 和 db 正确注入 Context，
+// 并确认 Commit 被调用
+func TestTenantMiddleware_Normal(t *testing.T) {
+	gormDB, mock, cleanup := newMockGormDB(t)
+	defer cleanup()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("USE tenant_ent001")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	c.Set("enterprise_id", "ent001")
+
+	mid := TenantMiddleware(gormDB)
+	mid(c)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("期望状态码 200，实际: %d", w.Code)
+	}
+
+	// 验证 schema_name 被正确注入上下文
+	schema, exists := c.Get("schema_name")
+	if !exists {
+		t.Fatal("schema_name 应被注入到 Context")
+	}
+	if schema != "tenant_ent001" {
+		t.Errorf("schema_name = %q, 期望 %q", schema, "tenant_ent001")
+	}
+
+	// 验证 db (事务实例) 被注入上下文
+	tx, exists := c.Get("db")
+	if !exists {
+		t.Fatal("db (事务实例) 应被注入到 Context")
+	}
+	if tx == nil {
+		t.Fatal("注入的 db 不应为 nil")
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("未满足的 mock 期望: %v", err)
+	}
+}
+
+// TestTenantMiddleware_NumericPrefix 测试数字前缀的 enterprise_id
+//
+// 功能描述：T13 — 边界值测试，验证以数字开头的 enterprise_id 通过正则校验并正确拼接 schema_name
+func TestTenantMiddleware_NumericPrefix(t *testing.T) {
+	gormDB, mock, cleanup := newMockGormDB(t)
+	defer cleanup()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("USE tenant_123abc")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	c, w := setupTestContext("GET", "/api/v1/projects", nil)
+	c.Set("enterprise_id", "123abc")
+
+	mid := TenantMiddleware(gormDB)
+	mid(c)
+
+	if w.Code != http.StatusOK {
+		t.Errorf("期望状态码 200，实际: %d", w.Code)
+	}
+
+	schema, _ := c.Get("schema_name")
+	if schema != "tenant_123abc" {
+		t.Errorf("schema_name = %q, 期望 %q", schema, "tenant_123abc")
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("未满足的 mock 期望: %v", err)
 	}
 }
 

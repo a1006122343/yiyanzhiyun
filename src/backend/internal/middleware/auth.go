@@ -9,14 +9,20 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+	"gorm.io/gorm"
 
 	"yiyan-backend/internal/model"
 )
+
+// validEnterpriseID Enterprise ID 字符白名单正则
+// 仅允许字母、数字、下划线，防止 SQL 注入
+var validEnterpriseID = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
 
 // JWTClaims JWT 载荷结构
 //
@@ -160,9 +166,11 @@ func LevelMiddleware() gin.HandlerFunc {
 
 // TenantMiddleware 返回租户隔离中间件
 //
-// 功能描述：将 enterprise_id 注入 gin.Context 供 Repository 层使用
-// @return gin.HandlerFunc 中间件处理器
-func TenantMiddleware() gin.HandlerFunc {
+// 功能描述：将 enterprise_id 注入 gin.Context 并通过事务包裹整个请求，
+// 事务内执行 MySQL USE 语句切换 Schema，确保连接池环境下请求级租户数据隔离。
+// @param db *gorm.DB 数据库实例（用于开启事务并切换 Schema）
+// @return gin.HandlerFunc 中间件处理器，Schema 切换失败时返回 500
+func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		enterpriseID, exists := c.Get("enterprise_id")
 		if !exists || enterpriseID == "" {
@@ -182,7 +190,60 @@ func TenantMiddleware() gin.HandlerFunc {
 			})
 			return
 		}
-		c.Set("schema_name", "tenant_"+eid)
+
+		// 字符白名单校验，防止 enterprise_id 被用于 SQL 注入
+		if !validEnterpriseID.MatchString(eid) {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
+				"code":    model.ErrCodeInvalidEnterpriseID,
+				"message": "企业ID包含非法字符",
+				"data":    nil,
+			})
+			return
+		}
+
+		schemaName := "tenant_" + eid
+
+		// 开启事务确保整个请求共享同一数据库连接，使 USE 语句在连接池下可靠生效
+		tx := db.Begin()
+		if tx.Error != nil {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
+				"code":    model.ErrCodeSchemaSwitchFailed,
+				"message": "Schema 切换失败",
+				"data":    nil,
+			})
+			return
+		}
+
+		// 事务内执行 USE 切换 Schema，后续所有操作在同一连接上执行
+		if err := tx.Exec("USE " + schemaName).Error; err != nil {
+			tx.Rollback()
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
+				"code":    model.ErrCodeSchemaSwitchFailed,
+				"message": "Schema 切换失败",
+				"data":    nil,
+			})
+			return
+		}
+
+		c.Set("schema_name", schemaName)
+		// 将事务实例存入 context，后续 handler/service 通过 c.Get("db") 获取
+		c.Set("db", tx)
+
+		// 防止 handler 层 panic 导致事务泄漏
+		defer func() {
+			if r := recover(); r != nil {
+				tx.Rollback()
+				panic(r)
+			}
+		}()
+
 		c.Next()
+
+		// 根据响应状态决定提交或回滚事务
+		if c.Writer.Status() >= 400 {
+			tx.Rollback()
+		} else {
+			tx.Commit()
+		}
 	}
 }

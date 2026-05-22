@@ -61,7 +61,7 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, db *gorm.DB) error {
 		tenant := api.Group("")
 		tenant.Use(middleware.AuthMiddleware(jwtSecret))
 		tenant.Use(middleware.LevelMiddleware())
-		tenant.Use(middleware.TenantMiddleware())
+		tenant.Use(middleware.TenantMiddleware(db))
 		tenant.Use(middleware.RBACMiddleware(enf))
 		{
 			// F0 认证
