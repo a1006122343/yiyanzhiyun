@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,7 +27,8 @@ import (
 
 func main() {
 	cfg := LoadConfig()
-	InitLogger(cfg.Log)
+	logCloser := InitLogger(cfg.Log)
+	defer logCloser.Close()
 	gin.SetMode(cfg.Server.Mode)
 
 	db := InitDB(cfg.Database)
@@ -99,8 +101,12 @@ func logFatal(msg string, err error) {
 
 // InitLogger 初始化结构化日志
 //
+// 当 output 为 "file" 或 "both" 时，使用 DailyRotateWriter 实现按天日志轮转。
+// 返回 io.Closer 供调用方在应用退出前关闭日志文件。
+//
 // @param cfg config.LogConfig 日志配置（级别/格式/输出目标）
-func InitLogger(cfg config.LogConfig) {
+// @return io.Closer 日志文件关闭器，调用方应 defer Close()
+func InitLogger(cfg config.LogConfig) io.Closer {
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(strings.ToUpper(cfg.Level))); err != nil {
 		level = slog.LevelInfo
@@ -109,6 +115,8 @@ func InitLogger(cfg config.LogConfig) {
 	opts := &slog.HandlerOptions{Level: level}
 
 	var handler slog.Handler
+	var closer io.Closer = nopCloser{} // 默认空 Closer，在 file/both 模式下替换为 DailyRotateWriter
+
 	textHandler := func(w io.Writer) slog.Handler {
 		if cfg.Format == "json" {
 			return slog.NewJSONHandler(w, opts)
@@ -117,28 +125,39 @@ func InitLogger(cfg config.LogConfig) {
 	}
 
 	switch cfg.Output {
-	case "file":
-		file, err := os.OpenFile(cfg.FilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err != nil {
-			slog.Warn("无法打开日志文件，回退到 stdout", "path", cfg.FilePath, "error", err)
+	case "file", "both":
+		// 确保日志目录存在（MkdirAll 幂等）
+		if err := os.MkdirAll(filepath.Dir(cfg.FilePath), 0755); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "[init] 无法创建日志目录 %s: %v，回退到 stdout\n", cfg.FilePath, err)
 			handler = textHandler(os.Stdout)
-		} else {
-			handler = textHandler(file)
+			break
 		}
-	case "both":
-		file, err := os.OpenFile(cfg.FilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		writer, err := middleware.NewDailyRotateWriter(cfg.FilePath, cfg.MaxAge)
 		if err != nil {
-			slog.Warn("无法打开日志文件，回退到 stdout", "path", cfg.FilePath, "error", err)
+			_, _ = fmt.Fprintf(os.Stderr, "[init] 无法创建日志轮转Writer %s: %v，回退到 stdout\n", cfg.FilePath, err)
 			handler = textHandler(os.Stdout)
 		} else {
-			handler = textHandler(io.MultiWriter(os.Stdout, file))
+			closer = writer
+			if cfg.Output == "both" {
+				handler = textHandler(io.MultiWriter(os.Stdout, writer))
+			} else {
+				handler = textHandler(writer)
+			}
 		}
 	default: // "stdout" or any other value
 		handler = textHandler(os.Stdout)
 	}
 
 	slog.SetDefault(slog.New(handler))
+	return closer
 }
+
+// nopCloser 空 Closer，用于 stdout 模式下的占位返回值
+//
+// 实现 io.Closer 接口，Close() 为空操作。
+type nopCloser struct{}
+
+func (nopCloser) Close() error { return nil }
 
 // InitDB 初始化 GORM 数据库连接池
 //
