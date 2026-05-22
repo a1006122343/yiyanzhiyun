@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"yiyan-backend/config"
+	"yiyan-backend/internal/logger"
 )
 
 // CORS 返回跨域配置中间件
@@ -38,6 +39,10 @@ func CORS(cfg config.CORSConfig) gin.HandlerFunc {
 			c.Header("Access-Control-Allow-Credentials", "true")
 		} else {
 			// 不在白名单内，不设置跨域头，由浏览器自行拦截
+			logger.FromContext(c).Warn("CORS：来源不在白名单",
+				"origin", origin,
+				"client_ip", c.ClientIP(),
+			)
 			c.Next()
 			return
 		}

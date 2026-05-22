@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"yiyan-backend/internal/logger"
 )
 
 // Logger 返回请求日志中间件
@@ -26,8 +28,9 @@ func Logger() gin.HandlerFunc {
 		latency := time.Since(start)
 		status := c.Writer.Status()
 
-		// 构建日志字段切片，query 仅当非空时记录
-		args := []any{
+		// 预分配足够容量：7 基础字段 + request_id + query = 最多 9 对 = 18 元素
+		args := make([]any, 0, 18)
+		args = append(args,
 			"method", method,
 			"path", path,
 			"status", status,
@@ -35,6 +38,10 @@ func Logger() gin.HandlerFunc {
 			"client_ip", c.ClientIP(),
 			"user_agent", c.Request.UserAgent(),
 			"body_size", c.Writer.Size(),
+		)
+		// 从 context 获取 RequestID 中间件注入的 request_id
+		if rid, exists := c.Get(logger.ContextKeyRequestID); exists {
+			args = append(args, "request_id", rid)
 		}
 		if c.Request.URL.RawQuery != "" {
 			args = append(args, "query", c.Request.URL.RawQuery)

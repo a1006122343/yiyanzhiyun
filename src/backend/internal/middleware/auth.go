@@ -17,6 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"gorm.io/gorm"
 
+	"yiyan-backend/internal/logger"
 	"yiyan-backend/internal/model"
 )
 
@@ -91,6 +92,9 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 
 		authHeader := c.GetHeader("Authorization")
 		if authHeader == "" {
+			logger.FromContext(c).Warn("AuthMiddleware：缺少 Authorization 头",
+				"client_ip", c.ClientIP(),
+			)
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"code":    model.ErrCodeMissingAuthHeader,
 				"message": "缺少 Authorization 头",
@@ -101,6 +105,9 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 
 		parts := strings.SplitN(authHeader, " ", 2)
 		if len(parts) != 2 || parts[0] != "Bearer" {
+			logger.FromContext(c).Warn("AuthMiddleware：Authorization 格式无效",
+				"client_ip", c.ClientIP(),
+			)
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"code":    model.ErrCodeInvalidAuthFormat,
 				"message": "Authorization 格式无效",
@@ -117,6 +124,10 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 			return []byte(jwtSecret), nil
 		})
 		if err != nil || !token.Valid {
+			logger.FromContext(c).Warn("AuthMiddleware：Token 验证失败",
+				"client_ip", c.ClientIP(),
+				"error", err,
+			)
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"code":    model.ErrCodeInvalidToken,
 				"message": "Token 无效或已过期",
@@ -145,6 +156,9 @@ func LevelMiddleware() gin.HandlerFunc {
 
 		isPlatformPath := strings.HasPrefix(path, "/api/v1/platform/")
 		if isPlatformPath && level != "platform" {
+			logger.FromContext(c).Warn("LevelMiddleware：非平台用户尝试访问平台接口",
+				"user_level", level,
+			)
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"code":    model.ErrCodeLevelMismatch,
 				"message": "非平台用户无法访问",
@@ -153,6 +167,9 @@ func LevelMiddleware() gin.HandlerFunc {
 			return
 		}
 		if !isPlatformPath && level == "platform" {
+			logger.FromContext(c).Warn("LevelMiddleware：平台用户尝试访问业务接口",
+				"user_level", level,
+			)
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"code":    model.ErrCodeLevelMismatch,
 				"message": "平台用户无法访问业务接口",
@@ -174,6 +191,9 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		enterpriseID, exists := c.Get("enterprise_id")
 		if !exists || enterpriseID == "" {
+			logger.FromContext(c).Error("TenantMiddleware：缺少 enterprise_id",
+				"client_ip", c.ClientIP(),
+			)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
 				"code":    model.ErrCodeMissingEnterpriseID,
 				"message": "缺少企业ID",
@@ -183,6 +203,9 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 		}
 		eid, ok := enterpriseID.(string)
 		if !ok {
+			logger.FromContext(c).Error("TenantMiddleware：enterprise_id 类型无效",
+				"actual_type", enterpriseID,
+			)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
 				"code":    model.ErrCodeInvalidEnterpriseID,
 				"message": "企业ID类型无效",
@@ -193,6 +216,9 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 
 		// 字符白名单校验，防止 enterprise_id 被用于 SQL 注入
 		if !validEnterpriseID.MatchString(eid) {
+			logger.FromContext(c).Error("TenantMiddleware：enterprise_id 包含非法字符",
+				"enterprise_id", eid,
+			)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
 				"code":    model.ErrCodeInvalidEnterpriseID,
 				"message": "企业ID包含非法字符",
@@ -206,6 +232,10 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 		// 开启事务确保整个请求共享同一数据库连接，使 USE 语句在连接池下可靠生效
 		tx := db.Begin()
 		if tx.Error != nil {
+			logger.FromContext(c).Error("TenantMiddleware：开启事务失败",
+				"enterprise_id", eid,
+				"error", tx.Error,
+			)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
 				"code":    model.ErrCodeSchemaSwitchFailed,
 				"message": "Schema 切换失败",
@@ -217,6 +247,11 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 		// 事务内执行 USE 切换 Schema，后续所有操作在同一连接上执行
 		if err := tx.Exec("USE " + schemaName).Error; err != nil {
 			tx.Rollback()
+			logger.FromContext(c).Error("TenantMiddleware：USE Schema 失败",
+				"enterprise_id", eid,
+				"schema_name", schemaName,
+				"error", err,
+			)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
 				"code":    model.ErrCodeSchemaSwitchFailed,
 				"message": "Schema 切换失败",
@@ -232,6 +267,10 @@ func TenantMiddleware(db *gorm.DB) gin.HandlerFunc {
 		// 防止 handler 层 panic 导致事务泄漏
 		defer func() {
 			if r := recover(); r != nil {
+				logger.FromContext(c).Error("TenantMiddleware：handler panic，回滚事务",
+					"enterprise_id", eid,
+					"panic", r,
+				)
 				tx.Rollback()
 				panic(r)
 			}

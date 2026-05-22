@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"yiyan-backend/internal/logger"
 	"yiyan-backend/internal/model"
 )
 
@@ -123,6 +124,7 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 
 		role, exists := c.Get("role")
 		if !exists || role == "" {
+			logger.FromContext(c).Warn("RBACMiddleware：缺少角色信息")
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"code":    model.ErrCodeLevelMismatch,
 				"message": "缺少角色信息",
@@ -133,6 +135,9 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 
 		roleStr, ok := role.(string)
 		if !ok || roleStr == "" {
+			logger.FromContext(c).Warn("RBACMiddleware：角色信息无效",
+				"role_type", role,
+			)
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"code":    model.ErrCodeLevelMismatch,
 				"message": "角色信息无效",
@@ -146,6 +151,9 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 		// 获取 Casbin Enforcer（已通过工厂持有 db 引用，无需外部传参）
 		e, err := ef.GetEnforcer()
 		if err != nil {
+			logger.FromContext(c).Error("RBACMiddleware：权限引擎未就绪",
+				"error", err,
+			)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
 				"code":    model.ErrCodeRBACEngineError,
 				"message": "权限引擎未就绪",
@@ -156,6 +164,12 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 
 		allowed, err := e.Enforce(roleStr, path, method)
 		if err != nil {
+			logger.FromContext(c).Error("RBACMiddleware：权限校验执行失败",
+				"role", roleStr,
+				"path", path,
+				"method", method,
+				"error", err,
+			)
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
 				"code":    model.ErrCodeRBACEngineError,
 				"message": "权限校验失败",
@@ -165,6 +179,11 @@ func RBACMiddleware(ef *EnforcerFactory) gin.HandlerFunc {
 		}
 
 		if !allowed {
+			logger.FromContext(c).Warn("RBACMiddleware：角色无权访问资源",
+				"role", roleStr,
+				"path", path,
+				"method", method,
+			)
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"code":    model.ErrCodeLevelMismatch,
 				"message": "无权访问该资源",

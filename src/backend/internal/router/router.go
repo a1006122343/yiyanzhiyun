@@ -7,6 +7,7 @@ package router
 
 import (
 	"fmt"
+	"log/slog"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -22,6 +23,8 @@ import (
 // @param db *gorm.DB 数据库实例（用于初始化 Casbin Enforcer）
 // @return error 路由注册或 Casbin 初始化失败时返回错误
 func RegisterRoutes(r *gin.Engine, jwtSecret string, db *gorm.DB) error {
+	slog.Info("开始注册路由")
+
 	// 健康检查端点（无需认证）
 	r.GET("/api/v1/health", handler.HealthCheck)
 
@@ -56,6 +59,7 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, db *gorm.DB) error {
 		if _, err := enf.GetEnforcer(); err != nil {
 			return fmt.Errorf("casbin Enforcer 初始化失败: %w", err)
 		}
+		slog.Info("Casbin 权限引擎初始化完成")
 
 		// 租户路由 — R1-R9
 		tenant := api.Group("")
@@ -167,5 +171,7 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, db *gorm.DB) error {
 			tenant.GET("/hosted/daily-report", handler.GetHostedDailyReport)
 		}
 	}
+
+	slog.Info("路由注册完成")
 	return nil
 }

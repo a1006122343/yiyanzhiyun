@@ -29,6 +29,7 @@ func main() {
 	cfg := LoadConfig()
 	logCloser := InitLogger(cfg.Log)
 	defer logCloser.Close()
+	slog.Info("配置加载成功")
 	gin.SetMode(cfg.Server.Mode)
 
 	db := InitDB(cfg.Database)
@@ -36,6 +37,7 @@ func main() {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(middleware.CORS(cfg.CORS))
+	r.Use(middleware.RequestID())
 	r.Use(middleware.Logger())
 
 	if err := router.RegisterRoutes(r, cfg.JWT.Secret, db); err != nil {
@@ -110,9 +112,18 @@ func InitLogger(cfg config.LogConfig) io.Closer {
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(strings.ToUpper(cfg.Level))); err != nil {
 		level = slog.LevelInfo
+		_, _ = fmt.Fprintf(os.Stderr, "[init] 无效的日志级别配置 %q，回退到 info\n", cfg.Level)
 	}
 
-	opts := &slog.HandlerOptions{Level: level}
+	opts := &slog.HandlerOptions{
+		Level: level,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				a.Value = slog.StringValue(a.Value.Time().Format("2006-01-02 15:04:05.000"))
+			}
+			return a
+		},
+	}
 
 	var handler slog.Handler
 	var closer io.Closer = nopCloser{} // 默认空 Closer，在 file/both 模式下替换为 DailyRotateWriter
@@ -149,6 +160,11 @@ func InitLogger(cfg config.LogConfig) io.Closer {
 	}
 
 	slog.SetDefault(slog.New(handler))
+	slog.Info("日志系统初始化完成",
+		"level", cfg.Level,
+		"format", cfg.Format,
+		"output", cfg.Output,
+	)
 	return closer
 }
 
