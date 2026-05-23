@@ -14,5 +14,19 @@ export default defineConfig({
     globals: true,
     include: ['src/**/*.integration.spec.ts'],
     testTimeout: 30000,
+    coverage: {
+      provider: 'v8',
+      include: [
+        'src/components/Layout.vue',
+        'src/components/Sidebar.vue',
+        'src/views/login/LoginPage.vue',
+      ],
+      thresholds: {
+        lines: 90,
+        branches: 90,
+        functions: 90,
+        statements: 90,
+      },
+    },
   },
 })

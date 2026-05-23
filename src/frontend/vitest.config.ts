@@ -30,6 +30,7 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     include: ['src/**/*.spec.ts'],
+    exclude: ['src/**/*.integration.spec.ts'],
     environmentOptions: {
       /** jsdom 初始 URL，供 createWebHistory 读取 */
       url: 'http://localhost:5173/',
@@ -41,9 +42,11 @@ export default defineConfig({
         'src/env.d.ts',
         'src/main.ts',
         'src/App.vue',
-        'src/components/Sidebar.vue',
         'src/views/platform/EnterpriseDetail.vue',
         'src/views/project/ProjectDetail.vue',
+        'src/components/Layout.vue',
+        'src/components/Sidebar.vue',
+        'src/views/login/LoginPage.vue',
       ],
       thresholds: {
         lines: 90,
