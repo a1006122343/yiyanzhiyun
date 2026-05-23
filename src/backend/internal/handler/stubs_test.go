@@ -47,16 +47,17 @@ func callStubAndAssert(t *testing.T, name string, fn func(*gin.Context)) {
 // 已从简单桩函数重构为闭包注入形式（func(svc *service.AuthService) gin.HandlerFunc），
 // 不再符合 callStubAndAssert(func(*gin.Context)) 的签名。
 // 完整的 Auth Handler 单元测试请参见 auth_test.go
+//
+// admin.go 的 ListUsers / CreateUser / UpdateUser / DisableUser
+// 已从简单桩函数重构为闭包注入形式（func(svc *service.UserService) gin.HandlerFunc），
+// 不再符合 callStubAndAssert(func(*gin.Context)) 的签名。
+// 完整的 Admin Handler 单元测试请参见 admin_test.go
 // =============================================================================
 
 // =============================================================================
-// admin.go 桩函数
+// admin.go 桩函数（仍为桩的有 ListRoles / UpdateRoles / ListDepartments 等）
 // =============================================================================
 
-func TestStub_ListUsers(t *testing.T)       { callStubAndAssert(t, "ListUsers", ListUsers) }
-func TestStub_CreateUser(t *testing.T)      { callStubAndAssert(t, "CreateUser", CreateUser) }
-func TestStub_UpdateUser(t *testing.T)      { callStubAndAssert(t, "UpdateUser", UpdateUser) }
-func TestStub_DisableUser(t *testing.T)     { callStubAndAssert(t, "DisableUser", DisableUser) }
 func TestStub_ListRoles(t *testing.T)       { callStubAndAssert(t, "ListRoles", ListRoles) }
 func TestStub_UpdateRoles(t *testing.T)     { callStubAndAssert(t, "UpdateRoles", UpdateRoles) }
 func TestStub_ListDepartments(t *testing.T) { callStubAndAssert(t, "ListDepartments", ListDepartments) }

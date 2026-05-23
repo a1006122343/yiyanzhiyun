@@ -100,8 +100,17 @@ const (
 )
 
 // 45xx — 账户 / 用户
-// 4501-4505 预留
-const ErrCodeWeComAlreadyBound = 4506 // 企微 OpenID 已被绑定
+const (
+	ErrCodeAccountExists     = 4501 // 账号已存在
+	ErrCodeRoleNotFound      = 4502 // 角色不存在或无效
+	ErrCodeInvalidRole       = 4503 // 不能分配平台级角色（R0）
+	ErrCodeCannotDisableSelf = 4504 // 不能禁用自己
+	ErrCodeUserNotFound      = 4505 // 用户不存在
+)
+const (
+	ErrCodeWeComAlreadyBound    = 4506 // 企微 OpenID 已被绑定
+	ErrCodeCannotDisableR5Admin = 4507 // 不能禁用超级管理员
+)
 
 // 46xx — 消息通知（预留）
 // 47xx — 托管模式（预留）

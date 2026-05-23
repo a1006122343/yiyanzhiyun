@@ -130,10 +130,8 @@ func setupFullIntegrationRouter() *gin.Engine {
 			tenant.GET("/dashboard/trend", GetTrend)
 
 			// F7 系统管理
-			tenant.GET("/admin/users", ListUsers)
-			tenant.POST("/admin/users", CreateUser)
-			tenant.PUT("/admin/users/:account", UpdateUser)
-			tenant.PUT("/admin/users/:account/disable", DisableUser)
+			// 注意：admin/users 的 ListUsers/CreateUser/UpdateUser/DisableUser 已重构为闭包注入形式，
+			// 不再适用桩集成测试。完整测试见 admin_test.go。
 			tenant.GET("/admin/roles", ListRoles)
 			tenant.PUT("/admin/roles", UpdateRoles)
 			tenant.GET("/admin/departments", ListDepartments)
@@ -307,10 +305,8 @@ func TestDashboardEndpointsIntegration(t *testing.T) {
 
 func TestAdminEndpointsIntegration(t *testing.T) {
 	testAllStubEndpoints(t, []stubEndpoint{
-		{"GET", "/admin/users"},
-		{"POST", "/admin/users"},
-		{"PUT", "/admin/users/u001"},
-		{"PUT", "/admin/users/u001/disable"},
+		// 注意：admin/users 端点已重构为闭包注入形式，不再在此处测试桩。
+		// 完整 Admin Handler 测试见 admin_test.go。
 		{"GET", "/admin/roles"},
 		{"PUT", "/admin/roles"},
 		{"GET", "/admin/departments"},

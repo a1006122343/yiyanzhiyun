@@ -127,7 +127,13 @@ var errorMessages = map[int]string{
 	ErrCodeImportValidationFailed:    "导入数据校验失败",
 
 	// 45xx — 账户 / 用户
-	ErrCodeWeComAlreadyBound: "企微 OpenID 已被绑定",
+	ErrCodeAccountExists:        "账号已存在",
+	ErrCodeRoleNotFound:         "角色不存在或无效",
+	ErrCodeInvalidRole:          "不能分配平台级角色（R0）",
+	ErrCodeCannotDisableSelf:    "不能禁用自己",
+	ErrCodeUserNotFound:         "用户不存在",
+	ErrCodeWeComAlreadyBound:    "企微 OpenID 已被绑定",
+	ErrCodeCannotDisableR5Admin: "不能禁用超级管理员",
 
 	// 5xxx — 服务端内部
 	ErrCodeInternalServer:      "服务器内部错误",

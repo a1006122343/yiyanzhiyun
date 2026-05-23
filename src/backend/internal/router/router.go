@@ -72,6 +72,9 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, expireHours int, wecomCfg c
 		}
 		slog.Info("Casbin 权限引擎初始化完成")
 
+		// 初始化用户管理服务
+		userSvc := service.NewUserService(db)
+
 		// 租户路由 — R1-R9
 		tenant := api.Group("")
 		tenant.Use(middleware.AuthMiddleware(jwtSecret))
@@ -157,10 +160,10 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, expireHours int, wecomCfg c
 			tenant.GET("/dashboard/trend", handler.GetTrend)
 
 			// F7 系统管理
-			tenant.GET("/admin/users", handler.ListUsers)
-			tenant.POST("/admin/users", handler.CreateUser)
-			tenant.PUT("/admin/users/:account", handler.UpdateUser)
-			tenant.PUT("/admin/users/:account/disable", handler.DisableUser)
+			tenant.GET("/admin/users", handler.ListUsers(userSvc))
+			tenant.POST("/admin/users", handler.CreateUser(userSvc))
+			tenant.PUT("/admin/users/:account", handler.UpdateUser(userSvc))
+			tenant.PUT("/admin/users/:account/disable", handler.DisableUser(userSvc))
 			tenant.GET("/admin/roles", handler.ListRoles)
 			tenant.PUT("/admin/roles", handler.UpdateRoles)
 			tenant.GET("/admin/departments", handler.ListDepartments)

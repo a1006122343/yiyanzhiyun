@@ -36,7 +36,7 @@ func TestErrorMessage_KnownCodes(t *testing.T) {
 		// 2xxx 认证 & 授权 — 首码 + 末码
 		{"2xxx-首码-Token无效", 2001, "Token 无效或已过期"},
 		{"2xxx-会话超时", 2008, "会话超时"},
-		{"2xxx-末码-旧密码必填", 2009, "非首次登录必须提供原密码"},
+		{"2xxx-旧密码必填", 2009, "非首次登录必须提供原密码"},
 		// 3xxx 平台层 — 首码 + 末码
 		{"3xxx-首码-税号重复", 3001, "企业税号已存在"},
 		{"3xxx-末码-无权访问", 3006, "无权访问该资源"},
@@ -51,8 +51,14 @@ func TestErrorMessage_KnownCodes(t *testing.T) {
 		{"44xx-iota末码-SKU不存在", 4403, "物料 SKU 不存在"},
 		{"44xx-独立-设备不存在", 4410, "设备编号不存在"},
 		{"44xx-导入末码-导入校验失败", 4422, "导入数据校验失败"},
-		// 45xx 账户/用户 — 预留后独立码
-		{"45xx-企微已绑定", 4506, "企微 OpenID 已被绑定"},
+		// 45xx 账户/用户 — 新定义的首码+末码 + 已有独立码
+		{"45xx-首码-账号已存在", 4501, "账号已存在"},
+		{"45xx-角色不存在", 4502, "角色不存在或无效"},
+		{"45xx-无效角色", 4503, "不能分配平台级角色（R0）"},
+		{"45xx-不能禁用自己", 4504, "不能禁用自己"},
+		{"45xx-用户不存在", 4505, "用户不存在"},
+		{"45xx-末码-企微已绑定", 4506, "企微 OpenID 已被绑定"},
+		{"45xx-末码-不能禁用超级管理员", 4507, "不能禁用超级管理员"},
 		// 5xxx 服务端内部 — 首码 + 末码
 		{"5xxx-首码-内部错误", 5000, "服务器内部错误"},
 		{"5xxx-末码-Schema切换失败", 5004, "Schema 切换失败"},
@@ -98,9 +104,8 @@ func TestErrorMessage_UnknownCodes(t *testing.T) {
 		{"44xx-iota末+1-4404", 4404},
 		{"44xx-4410独立与导入间-4411", 4411},
 		{"44xx-导入末+1-4423", 4423},
-		// 45xx 预留段
-		{"45xx-预留段-4501", 4501},
-		{"45xx-预留段-定义前-4505", 4505},
+		// 45xx 预留段（4507 已被占用，4508 开始间隙）
+		{"45xx-预留段-4508", 4508},
 		// 46xx 预留段
 		{"46xx-预留段-4601", 4601},
 		// 5xxx 末+1
@@ -146,6 +151,10 @@ func TestErrorMessage_BoundaryGaps(t *testing.T) {
 		// 42xx iota 末码 4204：周边验证
 		{"已知-4204", 4204, "委外研发费校验失败"},
 		{"未知-4205", 4205, ""},
+		// 45xx 末码 4507：周边验证
+		{"已知-4506", 4506, "企微 OpenID 已被绑定"},
+		{"已知-4507", 4507, "不能禁用超级管理员"},
+		{"未知-4508", 4508, ""},
 	}
 
 	for _, tt := range tests {
@@ -441,8 +450,14 @@ func TestErrorCodeConstants(t *testing.T) {
 	checkConst(t, "ErrCodeImportColumnMismatch", ErrCodeImportColumnMismatch, 4421)
 	checkConst(t, "ErrCodeImportValidationFailed", ErrCodeImportValidationFailed, 4422)
 
-	// ── 45xx 账户/用户（独立常量 4506） ──
+	// ── 45xx 账户/用户（iota 从 4501 起，共 5 个 + 独立常量 4506） ──
+	checkConst(t, "ErrCodeAccountExists", ErrCodeAccountExists, 4501)
+	checkConst(t, "ErrCodeRoleNotFound", ErrCodeRoleNotFound, 4502)
+	checkConst(t, "ErrCodeInvalidRole", ErrCodeInvalidRole, 4503)
+	checkConst(t, "ErrCodeCannotDisableSelf", ErrCodeCannotDisableSelf, 4504)
+	checkConst(t, "ErrCodeUserNotFound", ErrCodeUserNotFound, 4505)
 	checkConst(t, "ErrCodeWeComAlreadyBound", ErrCodeWeComAlreadyBound, 4506)
+	checkConst(t, "ErrCodeCannotDisableR5Admin", ErrCodeCannotDisableR5Admin, 4507)
 
 	// ── 5xxx 服务端内部（5000-5004） ──
 	checkConst(t, "ErrCodeInternalServer", ErrCodeInternalServer, 5000)
@@ -531,7 +546,13 @@ func TestErrorCodeConstants_NoOverlap(t *testing.T) {
 		{"ErrCodeImportColumnMismatch", ErrCodeImportColumnMismatch},
 		{"ErrCodeImportValidationFailed", ErrCodeImportValidationFailed},
 		// 45xx
+		{"ErrCodeAccountExists", ErrCodeAccountExists},
+		{"ErrCodeRoleNotFound", ErrCodeRoleNotFound},
+		{"ErrCodeInvalidRole", ErrCodeInvalidRole},
+		{"ErrCodeCannotDisableSelf", ErrCodeCannotDisableSelf},
+		{"ErrCodeUserNotFound", ErrCodeUserNotFound},
 		{"ErrCodeWeComAlreadyBound", ErrCodeWeComAlreadyBound},
+		{"ErrCodeCannotDisableR5Admin", ErrCodeCannotDisableR5Admin},
 		// 5xxx
 		{"ErrCodeInternalServer", ErrCodeInternalServer},
 		{"ErrCodeMissingEnterpriseID", ErrCodeMissingEnterpriseID},
@@ -589,7 +610,10 @@ func TestErrorCodeConstants_ErrorMessageMapping(t *testing.T) {
 		ErrCodeImportFormatError, ErrCodeImportColumnMismatch,
 		ErrCodeImportValidationFailed,
 		// 45xx
+		ErrCodeAccountExists, ErrCodeRoleNotFound, ErrCodeInvalidRole,
+		ErrCodeCannotDisableSelf, ErrCodeUserNotFound,
 		ErrCodeWeComAlreadyBound,
+		ErrCodeCannotDisableR5Admin,
 		// 5xxx
 		ErrCodeInternalServer, ErrCodeMissingEnterpriseID,
 		ErrCodeInvalidEnterpriseID, ErrCodeRBACEngineError,
