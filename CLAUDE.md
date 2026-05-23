@@ -84,7 +84,8 @@ Scope: auth / project / timesheet / expense / ledger / material / dashboard / ad
 
 | 子智能体 | 职责 | 触发阶段 |
 |----------|------|---------|
-| `coder` | Go 编码、重构、Bug 修复 | 编码阶段 |
+| `coder` | Go 编码、重构、Bug 修复 | 编码阶段（后端） |
+| `frontend-coder` | Vue 3/TypeScript/HTML/CSS 编码、重构、Bug 修复 | 编码阶段（前端） |
 | `reviewer` | 代码评审（正确性/安全性/性能/可维护性） | 评审阶段 |
 | `tester` | 设计测试用例 + 编写单元测试/集成测试 | 测试阶段 |
 
@@ -103,9 +104,10 @@ Scope: auth / project / timesheet / expense / ledger / material / dashboard / ad
   │ ExitPlanMode → 等待用户批准
   │
   ▼
-阶段 2 — Code（调度 coder 子智能体）
-  │ 按 plan 中的编码任务，逐个调用：
-  │   Agent(subagent_type="coder", prompt="实现 XXX 功能...")
+阶段 2 — Code（按任务类型调度对应子智能体）
+  │ 根据任务类型选择编码子智能体：
+  │   后端任务 → Agent(subagent_type="coder", prompt="实现 XXX 功能...")
+  │   前端任务 → Agent(subagent_type="frontend-coder", prompt="实现 XXX 功能...")
   │ 每个任务完成后检查产出
   │ 所有编码任务完成后进入评审阶段
   │
@@ -114,14 +116,14 @@ Scope: auth / project / timesheet / expense / ledger / material / dashboard / ad
   │ 调用 reviewer 评审全部变更：
   │   Agent(subagent_type="reviewer", prompt="评审当前 diff...")
   │ 若 reviewer 发现问题：
-  │   → 将问题反馈给 coder 修复 → 再评审（最多 2 轮）
+  │   → 将问题反馈给对应 coder 修复 → 再评审（最多 2 轮）
   │ 评审通过后进入测试阶段
   │
   ▼
 阶段 4 — Test（调度 tester 子智能体）
   │ 调用 tester 设计测试用例并编写测试：
   │   Agent(subagent_type="tester", prompt="为 XXX 设计测试用例并编写测试...")
-  │ 运行测试验证（go test -race ./...）
+  │ 运行测试验证（后端：go test -race ./... / 前端：npx vitest run --coverage）
   │ 全部通过后输出最终报告
   │
   ▼
@@ -143,13 +145,13 @@ Scope: auth / project / timesheet / expense / ledger / material / dashboard / ad
 
 | 阶段 | 检查项 |
 |------|--------|
-| Code → Review | 编译通过（go build）、无明显的遗留 TODO |
+| Code → Review | 编译通过（后端: go build / 前端: vue-tsc --noEmit）、无明显的遗留 TODO |
 | Review → Test | 严重问题（必须修复）已清零，一般问题已处理或记录 |
-| Test → 完成 | 测试全部通过，路径覆盖率 ≥ 90% |
+| Test → 完成 | 测试全部通过，覆盖率 ≥ 90%（后端: go test -cover / 前端: vitest --coverage） |
 
 ### 异常处理
 
-- **coder 产出不符合 plan**：补充 prompt 让 coder 修正，仍不匹配则由你手动调整
+- **coder/frontend-coder 产出不符合 plan**：补充 prompt 让对应子智能体修正，仍不匹配则由你手动调整
 - **reviewer 发现严重问题**：必须回到编码阶段修复，不得跳过
 - **tester 发现编码 Bug**：回到编码阶段修复，修复后重新走 Review → Test
 - **子智能体返回不完整**：直接告诉子智能体哪里不完整，要求补充

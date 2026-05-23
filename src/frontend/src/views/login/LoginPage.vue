@@ -45,13 +45,17 @@ async function handleLogin() {
   loading.value = true
   try {
     const res = await login(form)
-    userStore.setToken(res.data.token)
-    userStore.setUserInfo(res.data)
-    if (res.data.needChangePassword) {
+    // 响应已由拦截器解包，直接使用业务字段
+    userStore.setToken(res.token)
+    const { token: _token, ...userInfo } = res
+    userStore.setUserInfo(userInfo)
+    if (res.needChangePassword) {
       router.push('/change-password')
     } else {
       router.push('/')
     }
+  } catch {
+    // 拦截器已统一处理错误提示，此处无需额外处理
   } finally {
     loading.value = false
   }

@@ -1,11 +1,13 @@
 /**
  * 易研智云 — 路由配置
  *
- * 功能描述：按模块分组注册路由，配置 beforeEach 守卫（无Token跳转登录、level分流）
+ * 功能描述：按模块分组注册路由，配置 beforeEach 守卫（无 Token 跳转登录、level 分流、强制改密）
  * 作者：易研智云团队
  * 使用场景：main.ts 注册时调用
  */
 import { createRouter, createWebHistory } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { useUserStore } from '@/store/user'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -14,68 +16,229 @@ const router = createRouter({
       path: '/login',
       name: 'Login',
       component: () => import('@/views/login/LoginPage.vue'),
+      meta: { title: '登录', public: true },
     },
     {
       path: '/change-password',
       name: 'ChangePassword',
       component: () => import('@/views/change-password/ChangePasswordPage.vue'),
+      meta: { title: '修改密码', public: true },
     },
     {
       path: '/',
+      redirect: { name: 'ProjectList' },
       component: () => import('@/components/Layout.vue'),
       children: [
-        // 平台管理（仅 R0）
-        { path: 'platform', name: 'PlatformDashboard', component: () => import('@/views/platform/PlatformDashboard.vue') },
-        { path: 'platform/enterprises', name: 'EnterpriseList', component: () => import('@/views/platform/EnterpriseList.vue') },
-        { path: 'platform/enterprises/:id', name: 'EnterpriseDetail', component: () => import('@/views/platform/EnterpriseDetail.vue') },
+        // 平台管理（仅 platform 级用户可访问）
+        {
+          path: 'platform',
+          name: 'PlatformDashboard',
+          component: () => import('@/views/platform/PlatformDashboard.vue'),
+          meta: { title: '平台管理', level: 'platform' },
+        },
+        {
+          path: 'platform/enterprises',
+          name: 'EnterpriseList',
+          component: () => import('@/views/platform/EnterpriseList.vue'),
+          meta: { title: '企业管理', level: 'platform' },
+        },
+        {
+          path: 'platform/enterprises/:id',
+          name: 'EnterpriseDetail',
+          component: () => import('@/views/platform/EnterpriseDetail.vue'),
+          meta: { title: '企业详情', level: 'platform' },
+        },
 
         // 消息通知
-        { path: 'notifications', name: 'Notifications', component: () => import('@/views/notifications/NotificationCenter.vue') },
+        {
+          path: 'notifications',
+          name: 'Notifications',
+          component: () => import('@/views/notifications/NotificationCenter.vue'),
+          meta: { title: '消息通知', level: 'tenant' },
+        },
 
         // F1 项目管理
-        { path: 'projects', name: 'ProjectList', component: () => import('@/views/project/ProjectList.vue') },
-        { path: 'projects/:code', name: 'ProjectDetail', component: () => import('@/views/project/ProjectDetail.vue') },
+        {
+          path: 'projects',
+          name: 'ProjectList',
+          component: () => import('@/views/project/ProjectList.vue'),
+          meta: { title: '项目管理', level: 'tenant' },
+        },
+        {
+          path: 'projects/:code',
+          name: 'ProjectDetail',
+          component: () => import('@/views/project/ProjectDetail.vue'),
+          meta: { title: '项目详情', level: 'tenant' },
+        },
 
         // F2 工时管理
-        { path: 'timesheet', name: 'TimesheetFill', component: () => import('@/views/timesheet/TimesheetFill.vue') },
-        { path: 'timesheet/approval', name: 'TimesheetApproval', component: () => import('@/views/timesheet/TimesheetApproval.vue') },
+        {
+          path: 'timesheet',
+          name: 'TimesheetFill',
+          component: () => import('@/views/timesheet/TimesheetFill.vue'),
+          meta: { title: '工时填报', level: 'tenant' },
+        },
+        {
+          path: 'timesheet/approval',
+          name: 'TimesheetApproval',
+          component: () => import('@/views/timesheet/TimesheetApproval.vue'),
+          meta: { title: '工时审批', level: 'tenant' },
+        },
 
         // F3 费用归集
-        { path: 'expenses', name: 'ExpenseCenter', component: () => import('@/views/expense/ExpenseCenter.vue') },
-        { path: 'expenses/monthly-salary', name: 'MonthlySalary', component: () => import('@/views/expense/MonthlySalary.vue') },
+        {
+          path: 'expenses',
+          name: 'ExpenseCenter',
+          component: () => import('@/views/expense/ExpenseCenter.vue'),
+          meta: { title: '费用归集', level: 'tenant' },
+        },
+        {
+          path: 'expenses/monthly-salary',
+          name: 'MonthlySalary',
+          component: () => import('@/views/expense/MonthlySalary.vue'),
+          meta: { title: '月度薪酬', level: 'tenant' },
+        },
 
         // F4 辅助账
-        { path: 'ledger', name: 'LedgerGenerate', component: () => import('@/views/ledger/LedgerGenerate.vue') },
+        {
+          path: 'ledger',
+          name: 'LedgerGenerate',
+          component: () => import('@/views/ledger/LedgerGenerate.vue'),
+          meta: { title: '辅助账', level: 'tenant' },
+        },
 
         // F5 物料资产
-        { path: 'material/catalog', name: 'MaterialCatalog', component: () => import('@/views/material/MaterialCatalog.vue') },
-        { path: 'material', name: 'MaterialRequisition', component: () => import('@/views/material/MaterialRequisition.vue') },
-        { path: 'material/assets', name: 'AssetManage', component: () => import('@/views/material/AssetManage.vue') },
-        { path: 'material/intangible', name: 'IntangibleAsset', component: () => import('@/views/material/IntangibleAsset.vue') },
-        { path: 'material/equipment-usage', name: 'EquipmentUsage', component: () => import('@/views/material/EquipmentUsage.vue') },
+        {
+          path: 'material/catalog',
+          name: 'MaterialCatalog',
+          component: () => import('@/views/material/MaterialCatalog.vue'),
+          meta: { title: '物料目录', level: 'tenant' },
+        },
+        {
+          path: 'material',
+          name: 'MaterialRequisition',
+          component: () => import('@/views/material/MaterialRequisition.vue'),
+          meta: { title: '物料领用', level: 'tenant' },
+        },
+        {
+          path: 'material/assets',
+          name: 'AssetManage',
+          component: () => import('@/views/material/AssetManage.vue'),
+          meta: { title: '资产管理', level: 'tenant' },
+        },
+        {
+          path: 'material/intangible',
+          name: 'IntangibleAsset',
+          component: () => import('@/views/material/IntangibleAsset.vue'),
+          meta: { title: '无形资产', level: 'tenant' },
+        },
+        {
+          path: 'material/equipment-usage',
+          name: 'EquipmentUsage',
+          component: () => import('@/views/material/EquipmentUsage.vue'),
+          meta: { title: '设备使用', level: 'tenant' },
+        },
 
         // F6 驾驶舱
-        { path: 'dashboard', name: 'Dashboard', component: () => import('@/views/dashboard/DashboardMain.vue') },
+        {
+          path: 'dashboard',
+          name: 'Dashboard',
+          component: () => import('@/views/dashboard/DashboardMain.vue'),
+          meta: { title: '风控驾驶舱', level: 'tenant' },
+        },
 
         // F7 系统管理
-        { path: 'admin/users', name: 'UserManage', component: () => import('@/views/admin/UserManage.vue') },
-        { path: 'admin/roles', name: 'RoleManage', component: () => import('@/views/admin/RoleManage.vue') },
-        { path: 'admin/config', name: 'ConfigManage', component: () => import('@/views/admin/ConfigManage.vue') },
-        { path: 'admin/audit-logs', name: 'AuditLogs', component: () => import('@/views/admin/AuditLogs.vue') },
+        {
+          path: 'admin/users',
+          name: 'UserManage',
+          component: () => import('@/views/admin/UserManage.vue'),
+          meta: { title: '用户管理', level: 'tenant' },
+        },
+        {
+          path: 'admin/roles',
+          name: 'RoleManage',
+          component: () => import('@/views/admin/RoleManage.vue'),
+          meta: { title: '角色管理', level: 'tenant' },
+        },
+        {
+          path: 'admin/config',
+          name: 'ConfigManage',
+          component: () => import('@/views/admin/ConfigManage.vue'),
+          meta: { title: '配置管理', level: 'tenant' },
+        },
+        {
+          path: 'admin/audit-logs',
+          name: 'AuditLogs',
+          component: () => import('@/views/admin/AuditLogs.vue'),
+          meta: { title: '操作日志', level: 'tenant' },
+        },
 
         // F8 托管模式
-        { path: 'hosted', name: 'HostedMode', component: () => import('@/views/hosted/HostedMode.vue') },
+        {
+          path: 'hosted',
+          name: 'HostedMode',
+          component: () => import('@/views/hosted/HostedMode.vue'),
+          meta: { title: '托管模式', level: 'tenant' },
+        },
       ],
     },
   ],
 })
 
-// 路由守卫：无 Token 跳转登录
+/**
+ * 全局前置守卫：鉴权 + 页面标题 + 层级保护
+ *
+ * 检查顺序：
+ * 1. 设置页面标题
+ * 2. 公开路由直接放行；已登录访问 login 则重定向首页
+ * 3. 无 token → 重定向 /login
+ * 4. needChangePassword → 强制跳转 /change-password
+ * 5. level 路由保护（platform 路由仅 platform 用户可访问）
+ */
 router.beforeEach((to, _from) => {
+  // 1. 设置页面标题
+  document.title = (to.meta.title as string) || '易研智云'
+
   const token = localStorage.getItem('token')
-  if (!token && to.name !== 'Login' && to.name !== 'ChangePassword') {
+  // 运行时调用 useUserStore，避免顶层 import 循环依赖
+  const userStore = useUserStore()
+
+  // localStorage fallback（页面刷新后 userInfo 为 null 时使用）
+  const userLevel = userStore.userInfo?.level || localStorage.getItem('userLevel') as 'platform' | 'tenant' | null
+  const needChangePwd = userStore.userInfo?.needChangePassword ?? (localStorage.getItem('needChangePassword') === 'true')
+
+  // 2. 公开路由直接放行；已登录访问 login → 重定向首页
+  if (to.meta.public) {
+    if (token && to.name === 'Login' && !needChangePwd) {
+      if (userLevel === 'platform') {
+        return { name: 'PlatformDashboard' }
+      }
+      return { name: 'ProjectList' }
+    }
+    return true
+  }
+
+  // 3. 无 token → 重定向 /login
+  if (!token) {
     return { name: 'Login' }
   }
+
+  // 4. needChangePassword → 强制跳转 /change-password
+  if (needChangePwd && to.name !== 'ChangePassword') {
+    return { name: 'ChangePassword' }
+  }
+
+  // 5. level 路由保护
+  const routeLevel = to.meta.level as string | undefined
+  if (routeLevel && userLevel && routeLevel !== userLevel) {
+    ElMessage.error('无权访问该页面')
+    if (userLevel === 'platform') {
+      return { name: 'PlatformDashboard' }
+    }
+    return { name: 'ProjectList' }
+  }
+
+  return true
 })
 
 export default router

@@ -30,16 +30,18 @@
 <script setup lang="ts">
 import { Bell, ArrowDown } from '@element-plus/icons-vue'
 import { useUserStore } from '@/store/user'
+import { useRouter } from 'vue-router'
 import { ref } from 'vue'
 import Sidebar from './Sidebar.vue'
 
 const userStore = useUserStore()
+const router = useRouter()
 const unreadCount = ref(0)
 
 function handleCommand(command: string) {
   if (command === 'logout') {
     userStore.logout()
-    window.location.href = '/login'
+    router.push('/login')
   }
 }
 </script>

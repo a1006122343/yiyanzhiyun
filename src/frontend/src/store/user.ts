@@ -29,12 +29,16 @@ export const useUserStore = defineStore('user', () => {
 
   function setUserInfo(info: UserInfo) {
     userInfo.value = info
+    localStorage.setItem('userLevel', info.level)
+    localStorage.setItem('needChangePassword', String(info.needChangePassword))
   }
 
   function logout() {
     token.value = ''
     userInfo.value = null
     localStorage.removeItem('token')
+    localStorage.removeItem('userLevel')
+    localStorage.removeItem('needChangePassword')
   }
 
   return { token, userInfo, setToken, setUserInfo, logout }
