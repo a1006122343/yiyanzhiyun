@@ -35,7 +35,8 @@ func TestErrorMessage_KnownCodes(t *testing.T) {
 		{"1xxx-末码-层级不匹配", 1007, "层级不匹配"},
 		// 2xxx 认证 & 授权 — 首码 + 末码
 		{"2xxx-首码-Token无效", 2001, "Token 无效或已过期"},
-		{"2xxx-末码-会话超时", 2008, "会话超时"},
+		{"2xxx-会话超时", 2008, "会话超时"},
+		{"2xxx-末码-旧密码必填", 2009, "非首次登录必须提供原密码"},
 		// 3xxx 平台层 — 首码 + 末码
 		{"3xxx-首码-税号重复", 3001, "企业税号已存在"},
 		{"3xxx-末码-无权访问", 3006, "无权访问该资源"},
@@ -82,7 +83,8 @@ func TestErrorMessage_UnknownCodes(t *testing.T) {
 		{"负数-负1", -1},
 		// 段间间隙 — 各分段边界值+1 均未定义
 		{"1xxx末+1间隙-1008", 1008},
-		{"2xxx末+1间隙-2009", 2009},
+		// 2xxx 间隙（原2009，现已被ErrCodeOldPasswordRequired占用）
+		{"2xxx末+1间隙-2010", 2010},
 		{"3xxx末+1间隙-3007", 3007},
 		// 41xx iota 末+1 间隙
 		{"41xx末+1间隙-4106", 4106},
@@ -131,9 +133,10 @@ func TestErrorMessage_BoundaryGaps(t *testing.T) {
 		// 1xxx 末码 1007：周边验证
 		{"已知-1007", 1007, "层级不匹配"},
 		{"未知-1008", 1008, ""},
-		// 2xxx 末码 2008：周边验证
+		// 2xxx 末码 2009：周边验证
 		{"已知-2008", 2008, "会话超时"},
-		{"未知-2009", 2009, ""},
+		{"已知-2009", 2009, "非首次登录必须提供原密码"},
+		{"未知-2010", 2010, ""},
 		// 3xxx 末码 3006：周边验证
 		{"已知-3006", 3006, "无权访问该资源"},
 		{"未知-3007", 3007, ""},
@@ -394,6 +397,7 @@ func TestErrorCodeConstants(t *testing.T) {
 	checkConst(t, "ErrCodeWeakPassword", ErrCodeWeakPassword, 2006)
 	checkConst(t, "ErrCodeWrongOldPassword", ErrCodeWrongOldPassword, 2007)
 	checkConst(t, "ErrCodeSessionTimeout", ErrCodeSessionTimeout, 2008)
+	checkConst(t, "ErrCodeOldPasswordRequired", ErrCodeOldPasswordRequired, 2009)
 
 	// ── 3xxx 平台层（iota 从 3001 起，共 6 个） ──
 	checkConst(t, "ErrCodeTaxIDDuplicate", ErrCodeTaxIDDuplicate, 3001)
@@ -494,6 +498,7 @@ func TestErrorCodeConstants_NoOverlap(t *testing.T) {
 		{"ErrCodeWeakPassword", ErrCodeWeakPassword},
 		{"ErrCodeWrongOldPassword", ErrCodeWrongOldPassword},
 		{"ErrCodeSessionTimeout", ErrCodeSessionTimeout},
+		{"ErrCodeOldPasswordRequired", ErrCodeOldPasswordRequired},
 		// 3xxx
 		{"ErrCodeTaxIDDuplicate", ErrCodeTaxIDDuplicate},
 		{"ErrCodeSchemaCreationFailed", ErrCodeSchemaCreationFailed},
@@ -563,6 +568,7 @@ func TestErrorCodeConstants_ErrorMessageMapping(t *testing.T) {
 		ErrCodeInvalidToken, ErrCodeAccountLocked, ErrCodeAccountDisabled,
 		ErrCodeWrongPassword, ErrCodeWeComUnbound, ErrCodeWeakPassword,
 		ErrCodeWrongOldPassword, ErrCodeSessionTimeout,
+		ErrCodeOldPasswordRequired,
 		// 3xxx
 		ErrCodeTaxIDDuplicate, ErrCodeSchemaCreationFailed,
 		ErrCodeEnterpriseStatusInvalid, ErrCodeRBACMissingRole,

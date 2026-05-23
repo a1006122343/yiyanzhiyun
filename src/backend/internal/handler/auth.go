@@ -54,6 +54,8 @@ func mapAuthServiceError(err error) (int, int, interface{}) {
 		return http.StatusBadRequest, model.ErrCodeWeakPassword, nil
 	case errors.Is(err, service.ErrWrongOldPassword):
 		return http.StatusBadRequest, model.ErrCodeWrongOldPassword, nil
+	case errors.Is(err, service.ErrOldPasswordRequired):
+		return http.StatusBadRequest, model.ErrCodeOldPasswordRequired, nil
 	default:
 		return http.StatusInternalServerError, model.ErrCodeInternalServer, nil
 	}
@@ -170,8 +172,8 @@ func ChangePassword(svc *service.AuthService) gin.HandlerFunc {
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
 			return
 		}
-		if req.OldPassword == "" || req.NewPassword == "" {
-			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "原密码和新密码不能为空")
+		if req.NewPassword == "" {
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "新密码不能为空")
 			return
 		}
 		userID, exists := c.Get("user_id")

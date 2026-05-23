@@ -49,6 +49,9 @@ var (
 
 	// ErrWrongOldPassword 原密码错误
 	ErrWrongOldPassword = errors.New("原密码错误")
+
+	// ErrOldPasswordRequired 非首次登录用户修改密码时必须提供原密码
+	ErrOldPasswordRequired = errors.New("非首次登录必须提供原密码")
 )
 
 // LockError 登录锁定错误（含剩余锁定时间信息，供 handler 层提取放入响应 data）
@@ -368,7 +371,13 @@ func (s *AuthService) LoginWeCom(ctx context.Context, req WeComLoginRequest, cli
 // ChangePassword 修改密码
 //
 // 功能描述：在传入的事务 db（已由 TenantMiddleware 切换到正确 Schema）中，
-// 校验原密码、验证新密码强度，然后更新密码哈希
+// 校验原密码（首次登录用户可不传）、验证新密码强度，然后更新密码哈希。
+//
+// 条件行为：
+//   - 首次登录（IsFirstLogin=true）：oldPassword 为空时跳过旧密码校验；
+//     若传入则校验正确性。
+//   - 非首次登录：oldPassword 必传，为空返回 ErrOldPasswordRequired，
+//     传入错误返回 ErrWrongOldPassword。
 //
 // @param ctx context.Context 请求上下文
 // @param db *gorm.DB 租户 Schema 事务实例（来自 TenantMiddleware）
@@ -385,9 +394,22 @@ func (s *AuthService) ChangePassword(ctx context.Context, db *gorm.DB, userID st
 		return fmt.Errorf("查询用户失败: %w", err)
 	}
 
-	// 校验原密码
-	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.OldPassword)); err != nil {
-		return ErrWrongOldPassword
+	// 根据是否首次登录决定是否需要校验原密码
+	if user.IsFirstLogin {
+		// 首次登录：允许不传原密码；若传入则校验
+		if req.OldPassword != "" {
+			if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.OldPassword)); err != nil {
+				return ErrWrongOldPassword
+			}
+		}
+	} else {
+		// 非首次登录：必须提供原密码
+		if req.OldPassword == "" {
+			return ErrOldPasswordRequired
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.OldPassword)); err != nil {
+			return ErrWrongOldPassword
+		}
 	}
 
 	// 校验新密码强度

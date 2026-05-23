@@ -392,28 +392,6 @@ func TestHandler_ChangePassword(t *testing.T) {
 		assert.Equal(t, model.ErrCodeParamValidation, resp.Code)
 	})
 
-	t.Run("空原密码", func(t *testing.T) {
-		svc, _, cleanup := newMockHandlerAuthService(t)
-		defer cleanup()
-
-		body, _ := json.Marshal(service.ChangePasswordRequest{
-			OldPassword: "",
-			NewPassword: "NewPass@123",
-		})
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest("PUT", "/api/v1/auth/password", bytes.NewBuffer(body))
-		c.Request.Header.Set("Content-Type", "application/json")
-
-		handler := ChangePassword(svc)
-		handler(c)
-
-		assert.Equal(t, http.StatusBadRequest, w.Code)
-		var resp model.Response
-		json.Unmarshal(w.Body.Bytes(), &resp)
-		assert.Equal(t, model.ErrCodeParamValidation, resp.Code)
-	})
-
 	t.Run("空新密码", func(t *testing.T) {
 		svc, _, cleanup := newMockHandlerAuthService(t)
 		defer cleanup()
@@ -669,6 +647,175 @@ func TestAuthHandler_Integration_ChangePassword(t *testing.T) {
 	var cpResp model.Response
 	json.Unmarshal(cpW.Body.Bytes(), &cpResp)
 	assert.Equal(t, 0, cpResp.Code)
+
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestAuthHandler_Integration_ChangePassword_FirstLoginNoOldPwd 首次登录改密不传原密码
+//
+// 功能描述：验证首次登录用户（is_first_login=true）发送 OldPassword="" 时，
+// service 层跳过旧密码校验，直接更新密码，返回 200 OK
+//
+// 测试方法：三明治集成测试
+//
+//	上层（Driver）：httptest 发送 PUT 请求（OldPassword=""）
+//	目标层：ChangePassword handler 闭包（注入真实 AuthService + mock DB）
+//	底层（Stub）：sqlmock 模拟 DB 返回 is_first_login=true 的用户
+func TestAuthHandler_Integration_ChangePassword_FirstLoginNoOldPwd(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	gormDB, mock, cleanup := newMockHandlerDB(t)
+	defer cleanup()
+
+	svc := service.NewAuthService(gormDB, "test-jwt-secret", 24, config.WeComConfig{},
+		repository.NewLoginAttemptRepo(gormDB),
+		repository.NewWecomBindingRepo(gormDB),
+	)
+
+	// 使用任意密码哈希（旧密码校验会被跳过）
+	userHash := testBcryptHash(t, "OldPass@123")
+	userColumnsForHandler := []string{"account", "password_hash", "name", "enterprise_id",
+		"department", "role_id", "wecom_openid", "is_first_login", "is_disabled", "locked_until", "created_at"}
+	now := mustParseTime("2025-01-15T10:30:00Z")
+
+	mock.ExpectBegin()
+	// is_first_login=true，在 handler 层不传旧密码，service 层跳过校验
+	userRows := sqlmock.NewRows(userColumnsForHandler).
+		AddRow("firstuser", userHash, "首次用户", "ent001", nil, 2, nil, true, false, nil, now)
+	mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+		WithArgs("firstuser", sqlmock.AnyArg()).
+		WillReturnRows(userRows)
+	mock.ExpectExec("UPDATE .*user.*SET.*password_hash").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	cpBody, _ := json.Marshal(service.ChangePasswordRequest{
+		OldPassword: "", // 首次登录不传原密码
+		NewPassword: "NewStrong@123",
+	})
+	cpW := httptest.NewRecorder()
+	cpC, _ := gin.CreateTestContext(cpW)
+	cpC.Request = httptest.NewRequest("PUT", "/api/v1/auth/password", bytes.NewBuffer(cpBody))
+	cpC.Request.Header.Set("Content-Type", "application/json")
+	cpC.Set("user_id", "firstuser")
+	cpC.Set("db", gormDB.Begin())
+
+	ChangePassword(svc)(cpC)
+
+	assert.Equal(t, http.StatusOK, cpW.Code)
+	var cpResp model.Response
+	json.Unmarshal(cpW.Body.Bytes(), &cpResp)
+	assert.Equal(t, 0, cpResp.Code)
+
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestAuthHandler_Integration_ChangePassword_WrongOldPwd 原密码错误返回 400+2007
+//
+// 功能描述：验证非首次登录用户修改密码时传入错误的原密码，service 层返回
+// ErrWrongOldPassword，handler 层映射为 HTTP 400 + ErrCodeWrongOldPassword(2007)
+//
+// 测试方法：三明治集成测试
+//
+//	上层（Driver）：httptest 发送 PUT 请求（OldPassword 与 DB 中哈希不匹配）
+//	目标层：ChangePassword handler 闭包（注入真实 AuthService + mock DB）
+//	底层（Stub）：sqlmock 模拟 DB 返回非首次登录用户
+//
+// 测试用例：TC-HCP01 — Service 返回原密码错误 → handler 返回 400+2007
+func TestAuthHandler_Integration_ChangePassword_WrongOldPwd(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	gormDB, mock, cleanup := newMockHandlerDB(t)
+	defer cleanup()
+
+	svc := service.NewAuthService(gormDB, "test-jwt-secret", 24, config.WeComConfig{},
+		repository.NewLoginAttemptRepo(gormDB),
+		repository.NewWecomBindingRepo(gormDB),
+	)
+
+	// 生成一个与请求中 OldPassword 不匹配的密码哈希
+	userHash := testBcryptHash(t, "RealPass@123")
+	userColumnsForHandler := []string{"account", "password_hash", "name", "enterprise_id",
+		"department", "role_id", "wecom_openid", "is_first_login", "is_disabled", "locked_until", "created_at"}
+	now := mustParseTime("2025-01-15T10:30:00Z")
+
+	mock.ExpectBegin()
+	// is_first_login=false 确保走"必须校验原密码"路径
+	userRows := sqlmock.NewRows(userColumnsForHandler).
+		AddRow("emp001", userHash, "测试员工", "ent001", nil, 5, nil, false, false, nil, now)
+	mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+		WithArgs("emp001", sqlmock.AnyArg()).
+		WillReturnRows(userRows)
+	// 不期望 password UPDATE，因为原密码校验失败后直接返回错误
+
+	cpBody, _ := json.Marshal(service.ChangePasswordRequest{
+		OldPassword: "WrongPass@123", // 不匹配 RealPass@123 的 bcrypt 哈希
+		NewPassword: "NewStrong@123",
+	})
+	cpW := httptest.NewRecorder()
+	cpC, _ := gin.CreateTestContext(cpW)
+	cpC.Request = httptest.NewRequest("PUT", "/api/v1/auth/password", bytes.NewBuffer(cpBody))
+	cpC.Request.Header.Set("Content-Type", "application/json")
+	cpC.Set("user_id", "emp001")
+	cpC.Set("db", gormDB.Begin())
+
+	ChangePassword(svc)(cpC)
+
+	assert.Equal(t, http.StatusBadRequest, cpW.Code)
+	var cpResp model.Response
+	json.Unmarshal(cpW.Body.Bytes(), &cpResp)
+	assert.Equal(t, model.ErrCodeWrongOldPassword, cpResp.Code)
+	assert.Contains(t, cpResp.Message, "原密码错误")
+
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestAuthHandler_Integration_ChangePassword_DBError DB 查询错误返回 500+5000
+//
+// 功能描述：验证用户查询阶段 DB 返回错误时，service 层返回包装后的通用 error，
+// handler 层经 mapAuthServiceError 映射为 HTTP 500 + ErrCodeInternalServer(5000)
+//
+// 测试方法：三明治集成测试
+//
+//	上层（Driver）：httptest 发送 PUT 请求
+//	目标层：ChangePassword handler 闭包（注入真实 AuthService + mock DB）
+//	底层（Stub）：sqlmock 模拟 DB 用户查询返回错误
+//
+// 测试用例：TC-HCP02 — Service 返回 DB 错误 → handler 返回 500+5000
+func TestAuthHandler_Integration_ChangePassword_DBError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	gormDB, mock, cleanup := newMockHandlerDB(t)
+	defer cleanup()
+
+	svc := service.NewAuthService(gormDB, "test-jwt-secret", 24, config.WeComConfig{},
+		repository.NewLoginAttemptRepo(gormDB),
+		repository.NewWecomBindingRepo(gormDB),
+	)
+
+	mock.ExpectBegin()
+	// 模拟用户查询返回数据库错误（如连接断开）
+	mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+		WithArgs("emp001", sqlmock.AnyArg()).
+		WillReturnError(errors.New("connection refused"))
+	// 不期望 password UPDATE，因为查询失败后直接返回错误
+
+	cpBody, _ := json.Marshal(service.ChangePasswordRequest{
+		OldPassword: "Test@123456",
+		NewPassword: "NewStrong@123",
+	})
+	cpW := httptest.NewRecorder()
+	cpC, _ := gin.CreateTestContext(cpW)
+	cpC.Request = httptest.NewRequest("PUT", "/api/v1/auth/password", bytes.NewBuffer(cpBody))
+	cpC.Request.Header.Set("Content-Type", "application/json")
+	cpC.Set("user_id", "emp001")
+	cpC.Set("db", gormDB.Begin())
+
+	ChangePassword(svc)(cpC)
+
+	assert.Equal(t, http.StatusInternalServerError, cpW.Code)
+	var cpResp model.Response
+	json.Unmarshal(cpW.Body.Bytes(), &cpResp)
+	assert.Equal(t, model.ErrCodeInternalServer, cpResp.Code)
 
 	assert.NoError(t, mock.ExpectationsWereMet())
 }

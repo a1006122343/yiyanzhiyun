@@ -535,6 +535,10 @@ func TestAuthService_LoginWeCom(t *testing.T) {
 // | TC-CP05   | P5-新密码强度不足(长度) | P5 异常分支  | 密码<8位                   | ErrWeakPassword                  |
 // | TC-CP06   | P5-新密码强度不足(类型) | P5 异常分支  | 只有一种字符类型            | ErrWeakPassword                  |
 // | TC-CP07   | P6-更新密码DB失败      | P6 异常分支  | mock Updates 错误          | error (非 sentinel)              |
+// | TC-CP08   | P4-首次登录不传原密码    | P4 成功路径  | is_first_login=true, OldPassword="" | nil                |
+// | TC-CP09   | P4-首次登录传正确原密码  | P4 成功路径  | is_first_login=true, OldPassword=correct | nil           |
+// | TC-CP10   | P4-首次登录传错误原密码  | P4 异常分支  | is_first_login=true, OldPassword=wrong | ErrWrongOldPassword          |
+// | TC-CP11   | P5-非首次登录不传原密码  | P5 异常分支  | is_first_login=false, OldPassword=""  | ErrOldPasswordRequired       |
 
 func TestAuthService_ChangePassword(t *testing.T) {
 	oldPassword := "OldPass@123"
@@ -690,6 +694,118 @@ func TestAuthService_ChangePassword(t *testing.T) {
 			NewPassword: "abcdefgh", // 仅小写，只有1种类型
 		})
 		assert.ErrorIs(t, err, ErrWeakPassword)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("TC-CP08-首次登录不传原密码改密成功", func(t *testing.T) {
+		gormDB, mock, cleanup := newMockAuthDB(t)
+		defer cleanup()
+
+		svc := NewAuthService(gormDB, "secret", 24, config.WeComConfig{},
+			repository.NewLoginAttemptRepo(gormDB),
+			repository.NewWecomBindingRepo(gormDB),
+		)
+
+		oldHash := testBcryptHash(t, oldPassword)
+
+		mock.ExpectBegin()
+		// 用户 is_first_login=true
+		userRows := sqlmock.NewRows(userColumns()).
+			AddRow("cpfirst1", oldHash, "首次用户", "ent001", nil, 1, nil, true, false, nil, time.Now())
+		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+			WithArgs("cpfirst1", sqlmock.AnyArg()).
+			WillReturnRows(userRows)
+		// 旧密码校验被跳过，直接执行密码更新
+		mock.ExpectExec("UPDATE .*user.*SET.*password_hash").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		err := svc.ChangePassword(t.Context(), gormDB.Begin(), "cpfirst1", ChangePasswordRequest{
+			OldPassword: "", // 首次登录不传原密码
+			NewPassword: newPassword,
+		})
+		assert.NoError(t, err, "首次登录不传原密码应改密成功")
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("TC-CP09-首次登录传正确原密码改密成功", func(t *testing.T) {
+		gormDB, mock, cleanup := newMockAuthDB(t)
+		defer cleanup()
+
+		svc := NewAuthService(gormDB, "secret", 24, config.WeComConfig{},
+			repository.NewLoginAttemptRepo(gormDB),
+			repository.NewWecomBindingRepo(gormDB),
+		)
+
+		oldHash := testBcryptHash(t, oldPassword)
+
+		mock.ExpectBegin()
+		userRows := sqlmock.NewRows(userColumns()).
+			AddRow("cpfirst2", oldHash, "首次用户2", "ent001", nil, 1, nil, true, false, nil, time.Now())
+		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+			WithArgs("cpfirst2", sqlmock.AnyArg()).
+			WillReturnRows(userRows)
+		// 旧密码正确则通过校验，继续更新
+		mock.ExpectExec("UPDATE .*user.*SET.*password_hash").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		err := svc.ChangePassword(t.Context(), gormDB.Begin(), "cpfirst2", ChangePasswordRequest{
+			OldPassword: oldPassword, // 首次登录传正确原密码
+			NewPassword: newPassword,
+		})
+		assert.NoError(t, err, "首次登录传正确原密码应改密成功")
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("TC-CP10-首次登录传错误原密码返回ErrWrongOldPassword", func(t *testing.T) {
+		gormDB, mock, cleanup := newMockAuthDB(t)
+		defer cleanup()
+
+		svc := NewAuthService(gormDB, "secret", 24, config.WeComConfig{},
+			repository.NewLoginAttemptRepo(gormDB),
+			repository.NewWecomBindingRepo(gormDB),
+		)
+
+		wrongOldHash := testBcryptHash(t, "WrongOldPass@123")
+
+		mock.ExpectBegin()
+		userRows := sqlmock.NewRows(userColumns()).
+			AddRow("cpfirst3", wrongOldHash, "首次用户3", "ent001", nil, 1, nil, true, false, nil, time.Now())
+		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+			WithArgs("cpfirst3", sqlmock.AnyArg()).
+			WillReturnRows(userRows)
+
+		err := svc.ChangePassword(t.Context(), gormDB.Begin(), "cpfirst3", ChangePasswordRequest{
+			OldPassword: oldPassword, // 传错误原密码
+			NewPassword: newPassword,
+		})
+		assert.ErrorIs(t, err, ErrWrongOldPassword, "首次登录传错误原密码应返回 ErrWrongOldPassword")
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("TC-CP11-非首次登录不传原密码返回ErrOldPasswordRequired", func(t *testing.T) {
+		gormDB, mock, cleanup := newMockAuthDB(t)
+		defer cleanup()
+
+		svc := NewAuthService(gormDB, "secret", 24, config.WeComConfig{},
+			repository.NewLoginAttemptRepo(gormDB),
+			repository.NewWecomBindingRepo(gormDB),
+		)
+
+		oldHash := testBcryptHash(t, oldPassword)
+
+		mock.ExpectBegin()
+		// 用户 is_first_login=false（非首次登录）
+		userRows := sqlmock.NewRows(userColumns()).
+			AddRow("cpnotfirst", oldHash, "非首次用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
+		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+			WithArgs("cpnotfirst", sqlmock.AnyArg()).
+			WillReturnRows(userRows)
+
+		err := svc.ChangePassword(t.Context(), gormDB.Begin(), "cpnotfirst", ChangePasswordRequest{
+			OldPassword: "", // 非首次登录不传原密码
+			NewPassword: newPassword,
+		})
+		assert.ErrorIs(t, err, ErrOldPasswordRequired, "非首次登录不传原密码应返回 ErrOldPasswordRequired")
 		assert.NoError(t, mock.ExpectationsWereMet())
 	})
 

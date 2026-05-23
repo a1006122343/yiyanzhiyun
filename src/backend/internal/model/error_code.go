@@ -36,14 +36,15 @@ const (
 
 // 2xxx — 认证 & 授权
 const (
-	ErrCodeInvalidToken     = 2001 + iota // Token 无效或已过期
-	ErrCodeAccountLocked                  // 账号已锁定
-	ErrCodeAccountDisabled                // 账号已禁用
-	ErrCodeWrongPassword                  // 账号或密码错误
-	ErrCodeWeComUnbound                   // 企微 OpenID 未绑定系统账户
-	ErrCodeWeakPassword                   // 密码强度不符合要求
-	ErrCodeWrongOldPassword               // 原密码错误
-	ErrCodeSessionTimeout                 // 会话超时
+	ErrCodeInvalidToken        = 2001 + iota // Token 无效或已过期
+	ErrCodeAccountLocked                     // 账号已锁定
+	ErrCodeAccountDisabled                   // 账号已禁用
+	ErrCodeWrongPassword                     // 账号或密码错误
+	ErrCodeWeComUnbound                      // 企微 OpenID 未绑定系统账户
+	ErrCodeWeakPassword                      // 密码强度不符合要求
+	ErrCodeWrongOldPassword                  // 原密码错误
+	ErrCodeSessionTimeout                    // 会话超时
+	ErrCodeOldPasswordRequired               // 非首次登录必须提供原密码
 )
 
 // 3xxx — 平台层
