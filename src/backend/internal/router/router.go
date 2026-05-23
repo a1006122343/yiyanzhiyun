@@ -14,6 +14,7 @@ import (
 
 	"yiyan-backend/internal/handler"
 	"yiyan-backend/internal/middleware"
+	"yiyan-backend/internal/service"
 )
 
 // RegisterRoutes 注册全部路由
@@ -42,16 +43,17 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, db *gorm.DB) error {
 		}
 
 		// 平台路由 — 仅 R0 服务商
+		platformSvc := service.NewPlatformService(db)
 		platform := api.Group("/platform")
 		platform.Use(middleware.AuthMiddleware(jwtSecret))
 		platform.Use(middleware.LevelMiddleware())
 		{
-			platform.POST("/enterprises", handler.CreateEnterprise)
-			platform.GET("/enterprises", handler.ListEnterprises)
-			platform.GET("/enterprises/:id", handler.GetEnterprise)
-			platform.PUT("/enterprises/:id/status", handler.UpdateEnterpriseStatus)
-			platform.GET("/monitor", handler.PlatformMonitor)
-			platform.PUT("/config", handler.UpdatePlatformConfig)
+			platform.POST("/enterprises", handler.CreateEnterprise(platformSvc))
+			platform.GET("/enterprises", handler.ListEnterprises(platformSvc))
+			platform.GET("/enterprises/:id", handler.GetEnterprise(platformSvc))
+			platform.PUT("/enterprises/:id/status", handler.UpdateEnterpriseStatus(platformSvc))
+			platform.GET("/monitor", handler.PlatformMonitor(platformSvc))
+			platform.PUT("/config", handler.UpdatePlatformConfig(platformSvc))
 		}
 
 		// 初始化 Casbin 执行器（在路由注册时完成预加载，确保中间件使用时已就绪）
