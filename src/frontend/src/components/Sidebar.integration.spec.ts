@@ -468,4 +468,99 @@ describe('Sidebar 集成测试', () => {
       expect(allItems.length).toBe(15)
     })
   })
+
+  // ==================== 角色菜单过滤 ====================
+  describe('角色菜单过滤 — 风控驾驶舱权限控制', () => {
+    beforeEach(() => {
+      routeState.path = '/projects'
+    })
+
+    /**
+     * TC18 普通员工角色不显示风控驾驶舱菜单
+     * 覆盖路径：userRole === '普通员工' → filteredTenantMenus 过滤掉 /dashboard
+     */
+    it('TC18 普通员工角色不显示风控驾驶舱菜单', async () => {
+      storeState.userInfo = {
+        level: 'tenant',
+        userId: 't2',
+        name: '普通员工测试',
+        role: '普通员工',
+        enterpriseId: 'ent-001',
+        needChangePassword: false,
+      }
+      const wrapper = mountSidebar(false)
+      await nextTick()
+
+      const topLevelItems = wrapper.findAll('.el-menu--vertical > .el-menu-item')
+      // 普通员工只有 5 个顶级独立菜单项（风控驾驶舱被隐藏）
+      expect(topLevelItems.length).toBe(5)
+
+      const itemTexts = topLevelItems.map((item) => item.text())
+      expect(itemTexts).toContain('项目管理')
+      expect(itemTexts).toContain('工时管理')
+      expect(itemTexts).toContain('费用归集')
+      expect(itemTexts).toContain('辅助账')
+      expect(itemTexts).toContain('托管模式')
+      // 确认风控驾驶舱不在菜单中
+      expect(itemTexts).not.toContain('风控驾驶舱')
+
+      // 子菜单（物料资产 + 系统管理）应正常渲染
+      const topLevelSubMenus = wrapper.findAll('.el-menu--vertical > .el-sub-menu')
+      expect(topLevelSubMenus.length).toBe(2)
+
+      // 总计 = 5 顶级独立 + 5 物料资产 + 4 系统管理 = 14
+      const allItems = wrapper.findAll('.el-menu-item')
+      expect(allItems.length).toBe(14)
+    })
+
+    /**
+     * TC19 非普通员工角色显示风控驾驶舱菜单
+     * 覆盖路径：userRole !== '普通员工' → 完整菜单（含 /dashboard）
+     */
+    it('TC19 非普通员工角色显示风控驾驶舱菜单', async () => {
+      storeState.userInfo = {
+        level: 'tenant',
+        userId: 't3',
+        name: '管理员',
+        role: 'admin',
+        enterpriseId: 'ent-001',
+        needChangePassword: false,
+      }
+      const wrapper = mountSidebar(false)
+      await nextTick()
+
+      const topLevelItems = wrapper.findAll('.el-menu--vertical > .el-menu-item')
+      // 管理员看到全部 6 个顶级独立菜单项
+      expect(topLevelItems.length).toBe(6)
+
+      const itemTexts = topLevelItems.map((item) => item.text())
+      expect(itemTexts).toContain('风控驾驶舱')
+    })
+
+    /**
+     * TC20 localStorage userRole fallback（store.role 为空时从 localStorage 读取角色）
+     * 覆盖路径：userRole computed → userStore.userInfo?.role 为空时 → localStorage.getItem('userRole') 兜底
+     */
+    it('TC20 localStorage userRole fallback为空role时从localStorage读取', async () => {
+      // 设置 tenant 用户但 role 为空字符串，触发 localStorage fallback
+      storeState.userInfo = {
+        level: 'tenant',
+        userId: 't4',
+        name: 'fallback用户',
+        role: '',
+        enterpriseId: 'ent-001',
+        needChangePassword: false,
+      }
+      localStorage.setItem('userRole', '普通员工')
+      const wrapper = mountSidebar(false)
+      await nextTick()
+
+      // 因为 localStorage 中 userRole='普通员工'，风控驾驶舱应被隐藏
+      const topLevelItems = wrapper.findAll('.el-menu--vertical > .el-menu-item')
+      expect(topLevelItems.length).toBe(5)
+
+      const itemTexts = topLevelItems.map((item) => item.text())
+      expect(itemTexts).not.toContain('风控驾驶舱')
+    })
+  })
 })

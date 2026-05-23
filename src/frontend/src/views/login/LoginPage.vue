@@ -3,6 +3,9 @@
     <el-card class="login-card">
       <h2 class="login-title">易研智云</h2>
       <el-form :model="form" :rules="rules" ref="formRef" label-width="0" @keyup.enter="handleLogin">
+        <el-form-item prop="enterpriseId">
+          <el-input v-model="form.enterpriseId" placeholder="企业ID" />
+        </el-form-item>
         <el-form-item prop="account">
           <el-input v-model="form.account" placeholder="账号" />
         </el-form-item>
@@ -27,6 +30,8 @@ import { useRouter } from 'vue-router'
 import { useUserStore } from '@/store/user'
 import { login } from '@/api/auth'
 import type { FormInstance } from 'element-plus'
+import { ApiError } from '@/types/api'
+import { ElMessage } from 'element-plus'
 
 const router = useRouter()
 const userStore = useUserStore()
@@ -36,13 +41,15 @@ const loading = ref(false)
 /**
  * 登录表单数据
  *
+ * enterpriseId - 企业ID（后端必填）
  * account - 用户账号
  * password - 登录密码
  */
-const form = reactive({ account: '', password: '' })
+const form = reactive({ enterpriseId: '', account: '', password: '' })
 
 /** 登录表单校验规则 */
 const rules = {
+  enterpriseId: [{ required: true, message: '请输入企业ID', trigger: 'blur' }],
   account: [{ required: true, message: '请输入账号', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
@@ -71,8 +78,14 @@ async function handleLogin() {
     } else {
       router.push('/')
     }
-  } catch {
-    // 拦截器已统一处理错误提示，此处无需额外处理
+  } catch (err: unknown) {
+    // 拦截器已统一处理错误提示，此处处理 2002 登录锁定特殊情况
+    if (err instanceof ApiError && err.code === 2002) {
+      const lockData = err.data as { remainingSeconds?: number; lockedUntil?: string } | undefined
+      if (lockData?.remainingSeconds !== undefined) {
+        ElMessage.warning(`账号已被锁定，剩余 ${Math.ceil(lockData.remainingSeconds / 60)} 分钟后解锁`)
+      }
+    }
   } finally {
     loading.value = false
   }

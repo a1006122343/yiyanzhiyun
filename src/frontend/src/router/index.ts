@@ -204,7 +204,7 @@ const router = createRouter({
 })
 
 /**
- * 全局前置守卫：鉴权 + 页面标题 + 层级保护
+ * 全局前置守卫：鉴权 + 页面标题 + 层级保护 + 角色保护
  *
  * 检查顺序：
  * 1. 设置页面标题
@@ -212,6 +212,7 @@ const router = createRouter({
  * 3. 无 token → 重定向 /login
  * 4. needChangePassword → 强制跳转 /change-password
  * 5. level 路由保护（platform 路由仅 platform 用户可访问）
+ * 6. role 路由保护（普通员工不可访问驾驶舱）
  */
 router.beforeEach((to, _from) => {
   // 1. 设置页面标题
@@ -224,6 +225,7 @@ router.beforeEach((to, _from) => {
   // localStorage fallback（页面刷新后 userInfo 为 null 时使用）
   const userLevel = userStore.userInfo?.level || localStorage.getItem('userLevel') as 'platform' | 'tenant' | null
   const needChangePwd = userStore.userInfo?.needChangePassword ?? (localStorage.getItem('needChangePassword') === 'true')
+  const userRole = userStore.userInfo?.role || localStorage.getItem('userRole') || ''
 
   // 2. 公开路由直接放行；已登录访问 login → 重定向首页
   if (to.meta.public) {
@@ -253,6 +255,12 @@ router.beforeEach((to, _from) => {
     if (userLevel === 'platform') {
       return { name: 'PlatformDashboard' }
     }
+    return { name: 'ProjectList' }
+  }
+
+  // 6. role 路由保护：普通员工不可访问驾驶舱及管理类页面
+  if (userRole === '普通员工' && to.path.startsWith('/dashboard')) {
+    ElMessage.error('您没有权限访问该页面')
     return { name: 'ProjectList' }
   }
 

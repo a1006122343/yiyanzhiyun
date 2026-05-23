@@ -53,7 +53,7 @@ function handleResponse(response: AxiosResponse): any {
 
   // 业务错误：提示 + 拒绝
   ElMessage.error(res.message || '操作失败')
-  return Promise.reject(new ApiError(res.code, res.message || '操作失败'))
+  return Promise.reject(new ApiError(res.code, res.message || '操作失败', res.data))
 }
 
 /**

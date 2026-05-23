@@ -25,7 +25,7 @@
 
     <!-- 租户菜单（R1-R9） -->
     <template v-if="userStore.userInfo?.level === 'tenant'">
-      <template v-for="group in TENANT_MENU_GROUPS" :key="group.index">
+      <template v-for="group in filteredTenantMenus" :key="group.index">
         <!-- 有子菜单 → el-sub-menu -->
         <el-sub-menu v-if="group.children" :index="group.index">
           <template #title>
@@ -151,6 +151,21 @@ defineProps<SidebarProps>()
 
 const route = useRoute()
 const userStore = useUserStore()
+
+/** 用户角色 — store 优先，localStorage 兜底（页面刷新后还原） */
+const userRole = computed(() => userStore.userInfo?.role || localStorage.getItem('userRole') || '')
+
+/**
+ * 按角色过滤后的租户菜单
+ *
+ * 普通员工隐藏"风控驾驶舱"菜单项
+ */
+const filteredTenantMenus = computed(() => {
+  if (userRole.value === '普通员工') {
+    return TENANT_MENU_GROUPS.filter(g => g.index !== '/dashboard')
+  }
+  return TENANT_MENU_GROUPS
+})
 
 /** 需要作为 el-sub-menu 的父级路由前缀集合，用于判断 defaultOpeneds */
 const PARENT_ROUTES = new Set(['/material', '/admin'])

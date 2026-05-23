@@ -92,6 +92,7 @@ vi.mock('@/router', () => ({
 
 // ========== 导入被测模块（触发请求/响应拦截器注册到 mock instance 上） ==========
 import { get, post, put, deleteReq } from '@/utils/request'
+import { ApiError } from '@/types/api'
 
 describe('Request 模块 — Axios HTTP 封装', () => {
   beforeEach(() => {
@@ -217,6 +218,24 @@ describe('Request 模块 — Axios HTTP 封装', () => {
         message: '操作失败',
       })
       expect(m.mockElMessageError).toHaveBeenCalledWith('操作失败')
+    })
+
+    /**
+     * TC07b code!=0且包含业务data时ApiError.data传递正确
+     * 覆盖路径：P2a — 业务错误的 res.data 作为 ApiError 构造的第三个参数
+     */
+    it('TC07b code!=0且包含业务data时ApiError.data传递正确', async () => {
+      const fn = m.getResponseFulfilledFn()
+      const businessData = { remainingSeconds: 300, lockedUntil: '2025-01-01T00:00:00Z' }
+      const response = {
+        data: { code: 2002, message: '账号已被锁定', data: businessData },
+      }
+
+      await expect(fn(response)).rejects.toMatchObject({
+        code: 2002,
+        message: '账号已被锁定',
+        data: businessData,
+      })
     })
   })
 
@@ -535,6 +554,47 @@ describe('Request 模块 — Axios HTTP 封装', () => {
       await get('/users')
 
       expect(m.mockGet).toHaveBeenCalledWith('/users', undefined)
+    })
+  })
+
+  // ==================== 第五部分：ApiError 类构造测试 ====================
+  describe('ApiError 类 — 构造与字段传递', () => {
+    /**
+     * TC24 ApiError 构造时 data 字段正确传递
+     * 覆盖：P1 主路径 — 传入 data 参数时 data 字段正确赋值
+     */
+    it('TC24 ApiError构造时data字段正确传递', () => {
+      const lockData = { remainingSeconds: 300 }
+      const err = new ApiError(2002, '账号已被锁定', lockData)
+
+      expect(err.code).toBe(2002)
+      expect(err.message).toBe('账号已被锁定')
+      expect(err.data).toEqual(lockData)
+      expect(err.name).toBe('ApiError')
+    })
+
+    /**
+     * TC25 ApiError 向后兼容（不传 data 参数时 data 为 undefined）
+     * 覆盖：P2 路径 — 不传 data 参数，data 字段应为 undefined
+     * 边界值/等价类：向后兼容旧用法
+     */
+    it('TC25 ApiError向后兼容不传data参数时data为undefined', () => {
+      const err = new ApiError(40001, '用户不存在')
+
+      expect(err.code).toBe(40001)
+      expect(err.message).toBe('用户不存在')
+      expect(err.data).toBeUndefined()
+    })
+
+    /**
+     * TC26 ApiError 是 Error 的子类，instanceof 检查有效
+     * 覆盖：类型验证 — ApiError 继承自 Error，instanceof 和 catch 中可正确识别
+     */
+    it('TC26 ApiError是Error的子类instanceof检查有效', () => {
+      const err = new ApiError(500, '服务器错误')
+
+      expect(err instanceof ApiError).toBe(true)
+      expect(err instanceof Error).toBe(true)
     })
   })
 })

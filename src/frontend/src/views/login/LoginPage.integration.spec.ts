@@ -16,18 +16,21 @@ import { setActivePinia, createPinia } from 'pinia'
 import ElementPlus from 'element-plus'
 import { nextTick } from 'vue'
 import LoginPage from '@/views/login/LoginPage.vue'
+import { ApiError } from '@/types/api'
 
 // ========== vi.hoisted: 创建 mock 状态容器 ==========
-const { mockLogin, mockPush, mockSetToken, mockSetUserInfo } = vi.hoisted(() => {
+const { mockLogin, mockPush, mockSetToken, mockSetUserInfo, mockElMessageWarning } = vi.hoisted(() => {
   const _mockLogin = vi.fn()
   const _mockPush = vi.fn()
   const _mockSetToken = vi.fn()
   const _mockSetUserInfo = vi.fn()
+  const _mockElMessageWarning = vi.fn()
   return {
     mockLogin: _mockLogin,
     mockPush: _mockPush,
     mockSetToken: _mockSetToken,
     mockSetUserInfo: _mockSetUserInfo,
+    mockElMessageWarning: _mockElMessageWarning,
   }
 })
 
@@ -47,6 +50,18 @@ vi.mock('vue-router', () => ({
     push: mockPush,
   }),
 }))
+
+/** mock element-plus：保留默认导出（ElementPlus 插件），仅替换 ElMessage.warning 为可控 mock */
+vi.mock('element-plus', async () => {
+  const mod = await vi.importActual<typeof import('element-plus')>('element-plus')
+  return {
+    ...mod,
+    ElMessage: {
+      ...mod.ElMessage,
+      warning: mockElMessageWarning,
+    },
+  }
+})
 
 /** mock @/store/user：useUserStore 返回含 setToken/setUserInfo 的 store */
 vi.mock('@/store/user', () => ({
@@ -110,10 +125,13 @@ async function fillFormAndMockValidate(
   wrapper: VueWrapper<InstanceType<typeof LoginPage>>,
   account = 'testuser',
   password = 'password123',
+  enterpriseId = 'test-enterprise',
 ): Promise<void> {
   // 填写表单
+  const enterpriseIdInput = wrapper.find('input[placeholder="企业ID"]')
   const accountInput = wrapper.find('input[placeholder="账号"]')
   const passwordInput = wrapper.find('input[placeholder="密码"]')
+  await enterpriseIdInput.setValue(enterpriseId)
   await accountInput.setValue(account)
   await passwordInput.setValue(password)
 
@@ -146,7 +164,7 @@ describe('LoginPage 组件集成测试', () => {
       await loginBtn.trigger('click')
       await flushPromises()
 
-      expect(mockLogin).toHaveBeenCalledWith({ account: 'testuser', password: 'password123' })
+      expect(mockLogin).toHaveBeenCalledWith({ enterpriseId: 'test-enterprise', account: 'testuser', password: 'password123' })
       expect(mockSetToken).toHaveBeenCalledWith('test-token-123')
       expect(mockSetUserInfo).toHaveBeenCalled()
       expect(mockPush).toHaveBeenCalledWith('/')
@@ -248,6 +266,30 @@ describe('LoginPage 组件集成测试', () => {
 
       expect(mockLogin).not.toHaveBeenCalled()
     })
+
+    /**
+     * TC05b enterpriseId 为空 → login 不调用
+     * 覆盖路径：enterpriseId required 校验失败 → return
+     * 边界值/无效等价类：空企业ID
+     */
+    it('TC05b enterpriseId为空时login不被调用', async () => {
+      mockLogin.mockResolvedValue(SUCCESS_RESPONSE)
+      const wrapper = mountLoginPage()
+      await nextTick()
+      mockValidateReject(wrapper)
+
+      // 填写账号和密码，不填企业ID
+      const accountInput = wrapper.find('input[placeholder="账号"]')
+      const passwordInput = wrapper.find('input[placeholder="密码"]')
+      await accountInput.setValue('testuser')
+      await passwordInput.setValue('password123')
+
+      const loginBtn = wrapper.find('.el-button--primary')
+      await loginBtn.trigger('click')
+      await flushPromises()
+
+      expect(mockLogin).not.toHaveBeenCalled()
+    })
   })
 
   // ==================== 最小有效输入 ====================
@@ -283,7 +325,7 @@ describe('LoginPage 组件集成测试', () => {
       await loginBtn.trigger('click')
       await flushPromises()
 
-      expect(mockLogin).toHaveBeenCalledWith({ account: 'a', password: 'password123' })
+      expect(mockLogin).toHaveBeenCalledWith({ enterpriseId: 'test-enterprise', account: 'a', password: 'password123' })
     })
 
     /**
@@ -300,7 +342,7 @@ describe('LoginPage 组件集成测试', () => {
       await loginBtn.trigger('click')
       await flushPromises()
 
-      expect(mockLogin).toHaveBeenCalledWith({ account: 'testuser', password: 'b' })
+      expect(mockLogin).toHaveBeenCalledWith({ enterpriseId: 'test-enterprise', account: 'testuser', password: 'b' })
     })
 
     /**
@@ -465,6 +507,31 @@ describe('LoginPage 组件集成测试', () => {
       const setupState = getSetupState(wrapper)
       expect(setupState.loading).toBe(false)
     })
+
+    /**
+     * TC16b 登录锁定错误 code=2002 显示剩余时间警告
+     * 覆盖路径：catch → err instanceof ApiError && err.code === 2002 → ElMessage.warning
+     */
+    it('TC16b 登录锁定错误code=2002显示剩余时间警告', async () => {
+      const lockData = { remainingSeconds: 300, lockedUntil: '2025-06-01T00:00:00Z' }
+      mockLogin.mockRejectedValue(new ApiError(2002, '账号已被锁定', lockData))
+      const wrapper = mountLoginPage()
+      await fillFormAndMockValidate(wrapper)
+
+      const loginBtn = wrapper.find('.el-button--primary')
+      await loginBtn.trigger('click')
+      await flushPromises()
+
+      // 应显示锁定剩余时间警告（300 秒 ≈ 5 分钟）
+      expect(mockElMessageWarning).toHaveBeenCalledWith(
+        '账号已被锁定，剩余 5 分钟后解锁',
+      )
+      // push 不应被调用（锁定时不跳转）
+      expect(mockPush).not.toHaveBeenCalled()
+      // loading 应被重置
+      const setupState = getSetupState(wrapper)
+      expect(setupState.loading).toBe(false)
+    })
   })
 
   // ==================== Enter 键触发 ====================
@@ -562,7 +629,7 @@ describe('LoginPage 组件集成测试', () => {
       await flushPromises()
 
       // 完整流程验证
-      expect(mockLogin).toHaveBeenCalledWith({ account: 'testuser', password: 'password123' })
+      expect(mockLogin).toHaveBeenCalledWith({ enterpriseId: 'test-enterprise', account: 'testuser', password: 'password123' })
       expect(mockSetToken).toHaveBeenCalledWith('test-token-123')
       expect(mockSetUserInfo).toHaveBeenCalled()
       expect(mockPush).toHaveBeenCalledWith('/')

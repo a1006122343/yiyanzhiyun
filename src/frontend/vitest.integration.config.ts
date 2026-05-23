@@ -20,6 +20,7 @@ export default defineConfig({
         'src/components/Layout.vue',
         'src/components/Sidebar.vue',
         'src/views/login/LoginPage.vue',
+        'src/views/change-password/ChangePasswordPage.vue',
         'src/views/platform/EnterpriseDetail.vue',
         'src/views/error/ForbiddenPage.vue',
         'src/views/error/NotFoundPage.vue',

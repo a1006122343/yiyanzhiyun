@@ -114,6 +114,26 @@ describe('userStore — 用户状态管理', () => {
     })
 
     /**
+     * TC09 setUserInfo 写入 role 到 localStorage(userRole)
+     * 覆盖：P1a — setUserInfo 同时持久化 userRole 字段到 localStorage
+     */
+    it('TC09 setUserInfo写入role到localStorage(userRole)', () => {
+      const store = useUserStore()
+      const userInfo: UserInfo = {
+        userId: 'user-009',
+        name: '角色测试用户',
+        role: '普通员工',
+        level: 'tenant',
+        enterpriseId: 'ent-009',
+        needChangePassword: false,
+      }
+
+      store.setUserInfo(userInfo)
+
+      expect(localStorage.getItem('userRole')).toBe('普通员工')
+    })
+
+    /**
      * TC07 enterpriseId 为 null 时 setUserInfo 正常工作
      * 覆盖：边界值 — enterpriseId=null 的边界情况
      */
@@ -133,6 +153,50 @@ describe('userStore — 用户状态管理', () => {
       expect(store.userInfo).toEqual(userInfo)
       expect(store.userInfo?.enterpriseId).toBeNull()
       expect(localStorage.getItem('userLevel')).toBe('platform')
+    })
+  })
+
+  // ==================== clearNeedChangePassword 测试 ====================
+  describe('clearNeedChangePassword — 清除改密标记', () => {
+    /**
+     * TC10 clearNeedChangePassword 清除 store 和 localStorage 中的 needChangePassword 标记
+     * 覆盖：P1 主路径 — userInfo 存在时，同时更新 ref 和 localStorage
+     */
+    it('TC10 clearNeedChangePassword清除store和localStorage中的标记', () => {
+      const store = useUserStore()
+      store.setUserInfo({
+        userId: 'user-010',
+        name: '待清标记用户',
+        role: 'user',
+        level: 'tenant',
+        enterpriseId: 'ent-010',
+        needChangePassword: true,
+      })
+      expect(store.userInfo?.needChangePassword).toBe(true)
+      expect(localStorage.getItem('needChangePassword')).toBe('true')
+
+      store.clearNeedChangePassword()
+
+      expect(store.userInfo?.needChangePassword).toBe(false)
+      expect(localStorage.getItem('needChangePassword')).toBe('false')
+    })
+
+    /**
+     * TC11 clearNeedChangePassword 在 userInfo 为 null 时仍设置 localStorage
+     * 覆盖：P2 路径 — userInfo 为 null 时跳过 ref 更新，仅设置 localStorage
+     * 边界值：userInfo=null
+     */
+    it('TC11 clearNeedChangePassword在userInfo为null时仍设置localStorage', () => {
+      const store = useUserStore()
+      // 初始状态 userInfo 为 null
+      expect(store.userInfo).toBeNull()
+
+      store.clearNeedChangePassword()
+
+      // userInfo 仍为 null（不抛异常）
+      expect(store.userInfo).toBeNull()
+      // localStorage 仍被设置为 'false'
+      expect(localStorage.getItem('needChangePassword')).toBe('false')
     })
   })
 
@@ -160,6 +224,7 @@ describe('userStore — 用户状态管理', () => {
       expect(store.userInfo).not.toBeNull()
       expect(localStorage.getItem('token')).toBe('logout-test-token')
       expect(localStorage.getItem('userLevel')).toBe('tenant')
+      expect(localStorage.getItem('userRole')).toBe('user')
       expect(localStorage.getItem('needChangePassword')).toBe('false')
 
       // 执行退出
@@ -170,6 +235,7 @@ describe('userStore — 用户状态管理', () => {
       expect(store.userInfo).toBeNull()
       expect(localStorage.getItem('token')).toBeNull()
       expect(localStorage.getItem('userLevel')).toBeNull()
+      expect(localStorage.getItem('userRole')).toBeNull()
       expect(localStorage.getItem('needChangePassword')).toBeNull()
     })
   })

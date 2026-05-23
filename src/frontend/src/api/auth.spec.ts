@@ -53,14 +53,40 @@ describe('auth API 模块', () => {
       }
       m.mockPost.mockResolvedValue(mockResponse)
 
-      const result = await login({ account: 'testuser', password: 'pass123' })
+      const result = await login({ account: 'testuser', password: 'pass123', enterpriseId: 'test-enterprise' })
 
       expect(m.mockPost).toHaveBeenCalledTimes(1)
       expect(m.mockPost).toHaveBeenCalledWith('/auth/login', {
         account: 'testuser',
         password: 'pass123',
+        enterpriseId: 'test-enterprise',
       })
       expect(result).toEqual(mockResponse)
+    })
+
+    /**
+     * TC02 验证 enterpriseId 参数正确传递到请求体
+     * 覆盖：P1 参数完整性 — 确认 login 请求体包含 enterpriseId 字段
+     */
+    it('TC02 验证enterpriseId参数正确传递到请求体', async () => {
+      const mockResponse: LoginResponse = {
+        token: 'jwt-ent-test',
+        userId: 'user-ent',
+        name: '企业用户',
+        role: 'admin',
+        level: 'platform',
+        enterpriseId: 'ent-specific',
+        needChangePassword: false,
+      }
+      m.mockPost.mockResolvedValue(mockResponse)
+
+      await login({ account: 'admin', password: 'secret', enterpriseId: 'ent-specific' })
+
+      expect(m.mockPost).toHaveBeenCalledWith('/auth/login', {
+        account: 'admin',
+        password: 'secret',
+        enterpriseId: 'ent-specific',
+      })
     })
 
     /**
@@ -79,7 +105,7 @@ describe('auth API 模块', () => {
       }
       m.mockPost.mockResolvedValue(mockResponse)
 
-      const result = await login({ account: 'typeuser', password: 'typepass' })
+      const result = await login({ account: 'typeuser', password: 'typepass', enterpriseId: 'type-ent' })
 
       // 验证返回对象包含所有 LoginResponse 字段且类型正确
       expect(typeof result.token).toBe('string')

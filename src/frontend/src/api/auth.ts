@@ -20,10 +20,10 @@ export interface LoginResponse {
 
 /**
  * 账号密码登录
- * @param data 账号密码
+ * @param data 包含账号、密码、企业ID
  * @returns 登录响应（token + 用户信息）
  */
-export function login(data: { account: string; password: string }): Promise<LoginResponse> {
+export function login(data: { account: string; password: string; enterpriseId: string }): Promise<LoginResponse> {
   return post<LoginResponse>('/auth/login', data)
 }
 

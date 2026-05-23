@@ -24,9 +24,18 @@ export interface PageData<T> {
 /** API 业务错误类 */
 export class ApiError extends Error {
   code: number
-  constructor(code: number, message: string) {
+  /** 业务错误携带的附加数据（如锁定错误中的 remainingSeconds、lockedUntil） */
+  data?: unknown
+  /**
+   * 构造 API 业务错误
+   * @param code - 业务错误码（与后端 Response.code 对应）
+   * @param message - 错误提示信息
+   * @param data - 附加业务数据
+   */
+  constructor(code: number, message: string, data?: unknown) {
     super(message)
     this.code = code
+    this.data = data
     this.name = 'ApiError'
   }
 }
