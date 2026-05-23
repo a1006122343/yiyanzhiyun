@@ -19,6 +19,8 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"gorm.io/gorm"
+
+	"yiyan-backend/config"
 )
 
 // =============================================================================
@@ -54,7 +56,7 @@ func setupRegisteredRouter(t *testing.T, jwtSecret string) (*gin.Engine, func())
 	r := gin.New()
 	db := newSQLiteDB(t)
 
-	if err := RegisterRoutes(r, jwtSecret, db); err != nil {
+	if err := RegisterRoutes(r, jwtSecret, 24, config.WeComConfig{}, db); err != nil {
 		sqlDB, _ := db.DB()
 		if sqlDB != nil {
 			sqlDB.Close()
@@ -115,7 +117,7 @@ func TestRegisterRoutes_NilDB(t *testing.T) {
 				t.Logf("db=nil 触发 panic（符合预期，gormadapter.NewAdapterByDB(nil) 空指针引用）: %v", rec)
 			}
 		}()
-		registrationErr = RegisterRoutes(r, "test-secret", nil)
+		registrationErr = RegisterRoutes(r, "test-secret", 24, config.WeComConfig{}, nil)
 	}()
 
 	// 异常路径：要么 panic，要么返回错误
@@ -173,10 +175,10 @@ func TestRegisterRoutes_EmptyJWTSecret(t *testing.T) {
 //	                   PUT  /api/v1/platform/enterprises/:id/status,
 //	                   GET  /api/v1/platform/monitor,
 //	                   PUT  /api/v1/platform/config)
-//	Tenant:      82  (F0认证1 + 通知2 + F1项目11 + F2工时11 + F3费用10 +
+//	Tenant:      83  (F0认证2 + 通知2 + F1项目11 + F2工时11 + F3费用10 +
 //	                   F4辅助账6 + F5物料15 + F6驾驶舱4 + F7管理16 + F8托管6)
-//	总计:        92
-const expectedRouteCount = 92
+//	总计:        93
+const expectedRouteCount = 93
 
 // TestRegisterRoutes_RouteCount 验证已注册路由总数
 //
@@ -224,20 +226,20 @@ func TestRegisterRoutes_PublicRoutes(t *testing.T) {
 			expectedBody:   `"成功"`,
 		},
 		{
-			// TC05-2: 账号密码登录 — stub handler 返回 NotImplemented
-			name:           "登录端点返回200",
+			// TC05-2: 账号密码登录 — 实际 handler，空请求体触发参数校验 → 400
+			name:           "登录端点空请求体返回400",
 			method:         "POST",
 			path:           "/api/v1/auth/login",
-			expectedStatus: http.StatusOK,
-			expectedBody:   "功能尚未实现",
+			expectedStatus: http.StatusBadRequest,
+			expectedBody:   "请求参数格式错误",
 		},
 		{
-			// TC05-3: 企微 OAuth 回调 — stub handler 返回 NotImplemented
-			name:           "企微回调返回200",
+			// TC05-3: 企微 OAuth 回调 — 实际 handler，缺少 code 参数 → 400
+			name:           "企微回调缺少code返回400",
 			method:         "GET",
 			path:           "/api/v1/auth/wecom/callback",
-			expectedStatus: http.StatusOK,
-			expectedBody:   "功能尚未实现",
+			expectedStatus: http.StatusBadRequest,
+			expectedBody:   "缺少授权码",
 		},
 	}
 
@@ -501,7 +503,7 @@ func TestRegisterRoutes_PartialRegistration_NilDB(t *testing.T) {
 	// 捕获 db=nil 触发的 panic，前序路由已在 panic 前注册
 	func() {
 		defer func() { recover() }()
-		RegisterRoutes(r, "test-secret", nil)
+		RegisterRoutes(r, "test-secret", 24, config.WeComConfig{}, nil)
 	}()
 
 	routes := r.Routes()
@@ -579,10 +581,10 @@ func TestRegisterRoutes_MiddlewareChainOrder(t *testing.T) {
 		{
 			name:           "公开路由-无需认证",
 			method:         "GET",
-			path:           "/api/v1/auth/wecom/callback",
+			path:           "/api/v1/health",
 			expectedStatus: http.StatusOK,
 			expectedBody:   "",
-			description:    "公开路由未挂载 AuthMiddleware，无需认证",
+			description:    "公开路由（健康检查）未挂载 AuthMiddleware，无需认证",
 		},
 		{
 			name:           "平台路由-需认证401",
@@ -680,9 +682,7 @@ func TestRegisterRoutes_AllRoutesReturnNotImplemented(t *testing.T) {
 		path   string
 	}{
 		// 公开路由
-		{"POST", "/api/v1/auth/login"},
-		{"POST", "/api/v1/auth/login/wecom"},
-		{"GET", "/api/v1/auth/wecom/callback"},
+		// 注意：auth/* 路由已升级为实际 handler（有参数校验），不再返回 NotImplemented
 		// 平台路由（无参数）
 		{"POST", "/api/v1/platform/enterprises"},
 		{"GET", "/api/v1/platform/enterprises"},

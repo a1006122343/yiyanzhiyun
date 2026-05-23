@@ -12,8 +12,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"yiyan-backend/config"
 	"yiyan-backend/internal/handler"
 	"yiyan-backend/internal/middleware"
+	"yiyan-backend/internal/repository"
 	"yiyan-backend/internal/service"
 )
 
@@ -21,10 +23,17 @@ import (
 //
 // @param r *gin.Engine Gin 引擎实例
 // @param jwtSecret string JWT 签名密钥
+// @param expireHours int Token 过期时间（小时）
+// @param wecomCfg config.WeComConfig 企业微信配置
 // @param db *gorm.DB 数据库实例（用于初始化 Casbin Enforcer）
 // @return error 路由注册或 Casbin 初始化失败时返回错误
-func RegisterRoutes(r *gin.Engine, jwtSecret string, db *gorm.DB) error {
+func RegisterRoutes(r *gin.Engine, jwtSecret string, expireHours int, wecomCfg config.WeComConfig, db *gorm.DB) error {
 	slog.Info("开始注册路由")
+
+	// 初始化认证服务（供公开路由和租户路由共用）
+	loginAttemptRepo := repository.NewLoginAttemptRepo(db)
+	wecomBindingRepo := repository.NewWecomBindingRepo(db)
+	authSvc := service.NewAuthService(db, jwtSecret, expireHours, wecomCfg, loginAttemptRepo, wecomBindingRepo)
 
 	// 健康检查端点（无需认证）
 	r.GET("/api/v1/health", handler.HealthCheck)
@@ -36,9 +45,9 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, db *gorm.DB) error {
 		{
 			auth := public.Group("/auth")
 			{
-				auth.POST("/login", handler.Login)
-				auth.POST("/login/wecom", handler.LoginWeCom)
-				auth.GET("/wecom/callback", handler.WeComCallback)
+				auth.POST("/login", handler.Login(authSvc))
+				auth.POST("/login/wecom", handler.LoginWeCom(authSvc))
+				auth.GET("/wecom/callback", handler.WeComCallback(authSvc))
 			}
 		}
 
@@ -71,7 +80,8 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, db *gorm.DB) error {
 		tenant.Use(middleware.RBACMiddleware(enf))
 		{
 			// F0 认证
-			tenant.PUT("/auth/password", handler.ChangePassword)
+			tenant.PUT("/auth/password", handler.ChangePassword(authSvc))
+			tenant.GET("/auth/profile", handler.GetProfile(authSvc))
 
 			// 消息通知
 			tenant.GET("/notifications", handler.ListNotifications)

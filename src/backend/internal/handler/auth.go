@@ -1,34 +1,210 @@
-// F0 用户认证处理器
+// 认证处理器（闭包注入版本）
 //
-// 功能描述：处理登录、企微 OAuth、修改密码等认证相关 HTTP 请求
+// 功能描述：处理登录、企微 OAuth 登录、修改密码、个人信息查询等认证相关 HTTP 请求。
+// 每个处理器以闭包形式返回 gin.HandlerFunc，通过参数注入 AuthService，
+// 内部完成请求解析、参数校验、service 调用、错误映射和响应构造。
+//
 // 作者：易研智云团队
 // 使用场景：公开路由和租户路由的认证端点
 package handler
 
 import (
+	"errors"
+	"net/http"
+	"net/url"
+
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"yiyan-backend/internal/model"
+	"yiyan-backend/internal/service"
 )
 
+// mapAuthServiceError 将 AuthService 层 sentinel error 映射为 HTTP 状态码和业务错误码
+//
+// 功能描述：根据 errors.Is 匹配 service 层定义的哨兵错误，返回对应的 HTTP 状态码
+// 和业务错误码。注意 ErrUserNotFound 被映射为 ErrCodeWrongPassword（不暴露用户是否存在）
+//
+// @param err error service 层返回的错误
+// @return int HTTP 状态码（如 400/500）
+// @return int 业务错误码（如 ErrCodeWrongPassword）
+func mapAuthServiceError(err error) (int, int) {
+	switch {
+	case errors.Is(err, service.ErrUserNotFound):
+		// 不暴露账号是否存在，统一返回"账号或密码错误"
+		return http.StatusBadRequest, model.ErrCodeWrongPassword
+	case errors.Is(err, service.ErrAccountLocked):
+		return http.StatusBadRequest, model.ErrCodeAccountLocked
+	case errors.Is(err, service.ErrAccountDisabled):
+		return http.StatusBadRequest, model.ErrCodeAccountDisabled
+	case errors.Is(err, service.ErrWrongPassword):
+		return http.StatusBadRequest, model.ErrCodeWrongPassword
+	case errors.Is(err, service.ErrWeComUnbound):
+		return http.StatusBadRequest, model.ErrCodeWeComUnbound
+	case errors.Is(err, service.ErrWeakPassword):
+		return http.StatusBadRequest, model.ErrCodeWeakPassword
+	case errors.Is(err, service.ErrWrongOldPassword):
+		return http.StatusBadRequest, model.ErrCodeWrongOldPassword
+	default:
+		return http.StatusInternalServerError, model.ErrCodeInternalServer
+	}
+}
+
 // Login 账号密码登录
-func Login(c *gin.Context) {
-	// TODO: 实现账号密码登录逻辑
-	NotImplemented(c)
+//
+// 功能描述：解析 JSON 请求体中的账号、密码和企业 ID，调用 AuthService.Login 完成
+// 登录逻辑，成功返回 JWT Token 和用户信息
+//
+// @param svc *service.AuthService 认证服务实例
+// @return gin.HandlerFunc HTTP 处理器
+func Login(svc *service.AuthService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req service.LoginRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
+			return
+		}
+		if req.Account == "" || req.Password == "" || req.EnterpriseID == "" {
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "账号、密码和企业ID不能为空")
+			return
+		}
+		resp, err := svc.Login(c.Request.Context(), req, c.ClientIP())
+		if err != nil {
+			httpStatus, code := mapAuthServiceError(err)
+			Error(c, httpStatus, code, err.Error())
+			return
+		}
+		Success(c, resp)
+	}
 }
 
 // LoginWeCom 企业微信扫码登录
-func LoginWeCom(c *gin.Context) {
-	// TODO: 实现企微 OAuth 登录逻辑
-	NotImplemented(c)
+//
+// 功能描述：解析 JSON 请求体中的企微授权码，调用 AuthService.LoginWeCom 完成登录。
+// 当前为骨架实现，始终返回未绑定错误
+//
+// @param svc *service.AuthService 认证服务实例
+// @return gin.HandlerFunc HTTP 处理器
+func LoginWeCom(svc *service.AuthService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req service.WeComLoginRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
+			return
+		}
+		if req.Code == "" {
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "授权码不能为空")
+			return
+		}
+		resp, err := svc.LoginWeCom(c.Request.Context(), req, c.ClientIP())
+		if err != nil {
+			httpStatus, code := mapAuthServiceError(err)
+			Error(c, httpStatus, code, err.Error())
+			return
+		}
+		Success(c, resp)
+	}
 }
 
 // WeComCallback 企业微信 OAuth 回调
-func WeComCallback(c *gin.Context) {
-	// TODO: 实现企微回调处理逻辑
-	NotImplemented(c)
+//
+// 功能描述：接收企业微信 OAuth 回调中的 code 参数，调用 AuthService.LoginWeCom
+// 获取 Token，成功后 302 重定向到前端首页并携带 Token，失败则重定向到登录页
+//
+// FIXME: 前端 URL 硬编码，W4-3 应从配置读取
+//
+// @param svc *service.AuthService 认证服务实例
+// @return gin.HandlerFunc HTTP 处理器
+func WeComCallback(svc *service.AuthService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		code := c.Query("code")
+		if code == "" {
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "缺少授权码")
+			return
+		}
+		// state 参数预留 OAuth CSRF 防护，W4-3 完善时加入校验
+		_ = c.Query("state")
+
+		// FIXME: 前端 URL 应从配置读取（W4-3 完善）
+		frontendURL := "http://localhost:5173"
+
+		resp, err := svc.LoginWeCom(c.Request.Context(), service.WeComLoginRequest{Code: code}, c.ClientIP())
+		if err != nil {
+			// 登录失败，重定向到前端登录页并携带错误信息
+			c.Redirect(http.StatusFound, frontendURL+"/login?error="+url.QueryEscape(err.Error()))
+			return
+		}
+		// 登录成功，重定向到前端首页并携带 Token
+		c.Redirect(http.StatusFound, frontendURL+"?token="+url.QueryEscape(resp.Token))
+	}
 }
 
 // ChangePassword 修改密码
-func ChangePassword(c *gin.Context) {
-	// TODO: 实现修改密码逻辑（首次强制改密 + 自行修改）
-	NotImplemented(c)
+//
+// 功能描述：解析 JSON 请求体中的旧密码和新密码，从 gin.Context 获取 JWT user_id
+// 和 TenantMiddleware 注入的事务 db，调用 AuthService.ChangePassword 完成密码修改
+//
+// @param svc *service.AuthService 认证服务实例
+// @return gin.HandlerFunc HTTP 处理器
+func ChangePassword(svc *service.AuthService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req service.ChangePasswordRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
+			return
+		}
+		if req.OldPassword == "" || req.NewPassword == "" {
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "原密码和新密码不能为空")
+			return
+		}
+		userID, exists := c.Get("user_id")
+		if !exists {
+			Error(c, http.StatusInternalServerError, model.ErrCodeInternalServer, "缺少用户身份信息")
+			return
+		}
+		uid, ok := userID.(string)
+		if !ok {
+			Error(c, http.StatusInternalServerError, model.ErrCodeInternalServer, "用户身份类型无效")
+			return
+		}
+		db := c.MustGet("db").(*gorm.DB)
+
+		if err := svc.ChangePassword(c.Request.Context(), db, uid, req); err != nil {
+			httpStatus, code := mapAuthServiceError(err)
+			Error(c, httpStatus, code, err.Error())
+			return
+		}
+		Success(c, nil)
+	}
+}
+
+// GetProfile 获取当前用户信息
+//
+// 功能描述：从 gin.Context 获取 JWT user_id 和 TenantMiddleware 注入的事务 db，
+// 调用 AuthService.GetProfile 查询并返回用户基本信息、角色和企微绑定状态
+//
+// @param svc *service.AuthService 认证服务实例
+// @return gin.HandlerFunc HTTP 处理器
+func GetProfile(svc *service.AuthService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, exists := c.Get("user_id")
+		if !exists {
+			Error(c, http.StatusInternalServerError, model.ErrCodeInternalServer, "缺少用户身份信息")
+			return
+		}
+		uid, ok := userID.(string)
+		if !ok {
+			Error(c, http.StatusInternalServerError, model.ErrCodeInternalServer, "用户身份类型无效")
+			return
+		}
+		db := c.MustGet("db").(*gorm.DB)
+
+		resp, err := svc.GetProfile(c.Request.Context(), db, uid)
+		if err != nil {
+			httpStatus, code := mapAuthServiceError(err)
+			Error(c, httpStatus, code, err.Error())
+			return
+		}
+		Success(c, resp)
+	}
 }

@@ -40,7 +40,7 @@ func main() {
 	r.Use(middleware.RequestID())
 	r.Use(middleware.Logger())
 
-	if err := router.RegisterRoutes(r, cfg.JWT.Secret, db); err != nil {
+	if err := router.RegisterRoutes(r, cfg.JWT.Secret, cfg.JWT.ExpireHours, cfg.WeCom, db); err != nil {
 		logFatal("路由注册失败", err)
 	}
 

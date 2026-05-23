@@ -43,13 +43,11 @@ func callStubAndAssert(t *testing.T, name string, fn func(*gin.Context)) {
 }
 
 // =============================================================================
-// auth.go 桩函数
+// 注意：auth.go 的 Login / LoginWeCom / WeComCallback / ChangePassword / GetProfile
+// 已从简单桩函数重构为闭包注入形式（func(svc *service.AuthService) gin.HandlerFunc），
+// 不再符合 callStubAndAssert(func(*gin.Context)) 的签名。
+// 完整的 Auth Handler 单元测试请参见 auth_test.go
 // =============================================================================
-
-func TestStub_Login(t *testing.T)          { callStubAndAssert(t, "Login", Login) }
-func TestStub_LoginWeCom(t *testing.T)     { callStubAndAssert(t, "LoginWeCom", LoginWeCom) }
-func TestStub_WeComCallback(t *testing.T)  { callStubAndAssert(t, "WeComCallback", WeComCallback) }
-func TestStub_ChangePassword(t *testing.T) { callStubAndAssert(t, "ChangePassword", ChangePassword) }
 
 // =============================================================================
 // admin.go 桩函数

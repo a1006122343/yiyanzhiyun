@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"yiyan-backend/internal/model"
-	"yiyan-backend/internal/service"
 )
 
 // setupFullIntegrationRouter 创建包含全部 API 路由的 Gin 引擎
@@ -44,35 +43,19 @@ func setupFullIntegrationRouter() *gin.Engine {
 		c.Next()
 	})
 
-	// 桩 PlatformService（为平台路由提供依赖，其余路由不依赖 Service）
-	// 使用 nil DB 的 service 仅用于注册路由，不会被实际调用到需要 DB 的逻辑（参数校验阻断）
-	svc := service.NewPlatformService(nil)
-
 	api := r.Group("/api/v1")
 	{
-		// --- 公开路由 ---
-		auth := api.Group("/auth")
-		{
-			auth.POST("/login", Login)
-			auth.POST("/login/wecom", LoginWeCom)
-			auth.GET("/wecom/callback", WeComCallback)
-		}
-
-		// --- 平台路由 ---
-		platform := api.Group("/platform")
-		{
-			platform.POST("/enterprises", CreateEnterprise(svc))
-			platform.GET("/enterprises", ListEnterprises(svc))
-			platform.GET("/enterprises/:id", GetEnterprise(svc))
-			platform.PUT("/enterprises/:id/status", UpdateEnterpriseStatus(svc))
-			platform.GET("/monitor", PlatformMonitor(svc))
-			platform.PUT("/config", UpdatePlatformConfig(svc))
-		}
+		// --- 注意：公开路由（/auth/*）和平台路由（/platform/*）已不在本桩集成测试中注册 ---
+		// auth handler 已从简单桩函数重构为闭包注入形式（func(svc) gin.HandlerFunc），
+		// 需要 AuthService 实例，不适合在桩集成测试中注册。
+		// 完整 Auth Handler 测试见 auth_test.go。
+		// 完整 Platform Handler 测试见 platform_test.go 和 platform_integration_test.go。
 
 		// --- 租户路由 ---
 		tenant := api.Group("")
 		{
-			tenant.PUT("/auth/password", ChangePassword)
+			tenant.PUT("/auth/password", NotImplemented)
+			tenant.GET("/auth/profile", NotImplemented)
 
 			tenant.GET("/notifications", ListNotifications)
 			tenant.PUT("/notifications/:id/read", MarkNotificationRead)
@@ -213,16 +196,9 @@ func testAllStubEndpoints(t *testing.T, endpoints []stubEndpoint) {
 }
 
 // =============================================================================
-// 公开路由集成测试（auth）
+// 注意：公开路由（/auth/login 等）已不再使用桩函数，因此不再在本集成测试中验证。
+// 完整 Auth Handler 测试请参见 auth_test.go。
 // =============================================================================
-
-func TestAuthEndpointsIntegration(t *testing.T) {
-	testAllStubEndpoints(t, []stubEndpoint{
-		{"POST", "/auth/login"},
-		{"POST", "/auth/login/wecom"},
-		{"GET", "/auth/wecom/callback"},
-	})
-}
 
 // =============================================================================
 // 租户路由集成测试 — 各功能模块
@@ -231,6 +207,7 @@ func TestAuthEndpointsIntegration(t *testing.T) {
 func TestTenantAuthIntegration(t *testing.T) {
 	testAllStubEndpoints(t, []stubEndpoint{
 		{"PUT", "/auth/password"},
+		{"GET", "/auth/profile"},
 	})
 }
 
