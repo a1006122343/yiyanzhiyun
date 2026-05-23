@@ -25,7 +25,7 @@ func userColumns() []string {
 	return []string{
 		"account", "password_hash", "name", "enterprise_id",
 		"department", "role_id", "wecom_openid",
-		"is_first_login", "is_disabled", "created_at",
+		"is_first_login", "is_disabled", "locked_until", "created_at",
 	}
 }
 
@@ -57,7 +57,7 @@ func TestUserRepo_FindByAccount(t *testing.T) {
 			account: "admin",
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				rows := sqlmock.NewRows(userColumns()).
-					AddRow("admin", "hash123", "管理员", "ent001", nil, 1, nil, true, false, now)
+					AddRow("admin", "hash123", "管理员", "ent001", nil, 1, nil, true, false, nil, now)
 				// GORM Where("account = ?").First() 生成带 LIMIT ? 的查询
 				// 参数：[account值, LIMIT 1]
 				mock.ExpectQuery("account").
@@ -136,7 +136,7 @@ func TestUserRepo_FindByID(t *testing.T) {
 			id:   1,
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				rows := sqlmock.NewRows(userColumns()).
-					AddRow("user001", "hash456", "张三", "ent001", nil, 2, nil, true, false, now)
+					AddRow("user001", "hash456", "张三", "ent001", nil, 2, nil, true, false, nil, now)
 				// GORM Table("tenant_001.user").Where("id = ?", id).First(&user)
 				// 参数：[id值, LIMIT 1]
 				mock.ExpectQuery("tenant_001").
@@ -211,8 +211,8 @@ func TestUserRepo_ListByEnterprise(t *testing.T) {
 			name: "有结果-P1正常路径",
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				rows := sqlmock.NewRows(userColumns()).
-					AddRow("user001", "hash1", "张三", "ent001", nil, 1, nil, true, false, now).
-					AddRow("user002", "hash2", "李四", "ent001", nil, 2, nil, false, false, now)
+					AddRow("user001", "hash1", "张三", "ent001", nil, 1, nil, true, false, nil, now).
+					AddRow("user002", "hash2", "李四", "ent001", nil, 2, nil, false, false, nil, now)
 				// GORM Table("tenant_001.user").Order("created_at DESC").Find(&users)
 				mock.ExpectQuery("tenant_001.*created_at DESC").
 					WillReturnRows(rows)
@@ -291,13 +291,13 @@ func TestUserRepo_Create(t *testing.T) {
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectBegin()
 				// GORM Table("tenant_001.user").Create(user)
-				// User 有 10 个字段，全部包含在 INSERT 中
+				// User 有 11 个字段，全部包含在 INSERT 中
 				mock.ExpectExec("tenant_001").
 					WithArgs(
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
-						sqlmock.AnyArg(),
+						sqlmock.AnyArg(), sqlmock.AnyArg(),
 					).
 					WillReturnResult(sqlmock.NewResult(1, 1))
 				mock.ExpectCommit()
@@ -313,7 +313,7 @@ func TestUserRepo_Create(t *testing.T) {
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
-						sqlmock.AnyArg(),
+						sqlmock.AnyArg(), sqlmock.AnyArg(),
 					).
 					WillReturnError(errors.New("duplicate entry for key 'PRIMARY'"))
 				mock.ExpectRollback()
@@ -370,13 +370,13 @@ func TestUserRepo_Update(t *testing.T) {
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectBegin()
 				// GORM Table("tenant_001.user").Save(user)
-				// Save 生成 UPDATE 含全部 10 个字段
+				// Save 生成 UPDATE 含全部 11 个字段
 				mock.ExpectExec("tenant_001").
 					WithArgs(
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
-						sqlmock.AnyArg(),
+						sqlmock.AnyArg(), sqlmock.AnyArg(),
 					).
 					WillReturnResult(sqlmock.NewResult(0, 1))
 				mock.ExpectCommit()
@@ -392,7 +392,7 @@ func TestUserRepo_Update(t *testing.T) {
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 						sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
-						sqlmock.AnyArg(),
+						sqlmock.AnyArg(), sqlmock.AnyArg(),
 					).
 					WillReturnError(errors.New("record not found"))
 				mock.ExpectRollback()

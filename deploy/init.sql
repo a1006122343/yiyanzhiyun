@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS user (
     wecom_openid     VARCHAR(128)    NULL COMMENT '企微OpenID',
     is_first_login   TINYINT(1)      NOT NULL DEFAULT 1 COMMENT '是否首次登录',
     is_disabled      TINYINT(1)      NOT NULL DEFAULT 0 COMMENT '是否禁用',
+    locked_until     DATETIME        NULL COMMENT '锁定到期时间（NULL=未锁定）',
     created_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     INDEX idx_enterprise (enterprise_id),
     INDEX idx_role (role_id),

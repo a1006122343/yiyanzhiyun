@@ -72,7 +72,7 @@ func newMockAuthService(t *testing.T) (*AuthService, sqlmock.Sqlmock, func()) {
 
 // userColumns 返回 User 表 GORM 列名
 func userColumns() []string {
-	return []string{"account", "password_hash", "name", "enterprise_id", "department", "role_id", "wecom_openid", "is_first_login", "is_disabled", "created_at"}
+	return []string{"account", "password_hash", "name", "enterprise_id", "department", "role_id", "wecom_openid", "is_first_login", "is_disabled", "locked_until", "created_at"}
 }
 
 // roleColumns 返回 Role 表 GORM 列名
@@ -94,7 +94,7 @@ func setupLoginSuccessMocks(mock sqlmock.Sqlmock, userHash string) {
 	mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 
 	userRows := sqlmock.NewRows(userColumns()).
-		AddRow("testuser", userHash, "测试用户", "ent001", nil, 1, nil, false, false, time.Now())
+		AddRow("testuser", userHash, "测试用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
 	mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 		WithArgs("testuser", sqlmock.AnyArg()).
 		WillReturnRows(userRows)
@@ -107,6 +107,10 @@ func setupLoginSuccessMocks(mock sqlmock.Sqlmock, userHash string) {
 	// recordLoginAttempt: 插入成功记录
 	mock.ExpectExec("INSERT INTO .*login_attempt").
 		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	// tx.Model(&user).Update("locked_until", nil): 清除登录锁定
+	mock.ExpectExec("UPDATE .*user.*SET.*locked_until").
+		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Query role
 	roleRows := sqlmock.NewRows(roleColumns()).
@@ -177,7 +181,7 @@ func TestAuthService_Login(t *testing.T) {
 
 		userHash := testBcryptHash(t, testPassword)
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("newuser", userHash, "新用户", "ent001", nil, 1, nil, true, false, time.Now())
+			AddRow("newuser", userHash, "新用户", "ent001", nil, 1, nil, true, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("newuser", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -187,6 +191,9 @@ func TestAuthService_Login(t *testing.T) {
 			WillReturnRows(lockRows)
 		mock.ExpectExec("INSERT INTO .*login_attempt").
 			WillReturnResult(sqlmock.NewResult(1, 1))
+
+		mock.ExpectExec("UPDATE .*user.*SET.*locked_until").
+			WillReturnResult(sqlmock.NewResult(0, 1))
 
 		roleRows := sqlmock.NewRows(roleColumns()).
 			AddRow(5, "项目管理员", "tenant", "policy_5", "项目管理")
@@ -296,7 +303,7 @@ func TestAuthService_Login(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("disableduser", userHash, "禁用用户", "ent001", nil, 1, nil, false, true, time.Now())
+			AddRow("disableduser", userHash, "禁用用户", "ent001", nil, 1, nil, false, true, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("disableduser", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -316,21 +323,29 @@ func TestAuthService_Login(t *testing.T) {
 		userHash := testBcryptHash(t, testPassword)
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
+		// locked_until=NULL → 保底逻辑：查到 count>=5 → UpdateLockedUntilWithTx → LockError
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("lockeduser", userHash, "锁定用户", "ent001", nil, 1, nil, false, false, time.Now())
+			AddRow("lockeduser", userHash, "锁定用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("lockeduser", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
 
-		// isAccountLocked: Count=5 → 已锁定
+		// isAccountLocked: Count=5 → 已锁定 → 回填 locked_until
 		lockRows := sqlmock.NewRows([]string{"count"}).AddRow(5)
 		mock.ExpectQuery("SELECT count\\(\\*\\) FROM .*login_attempt.*WHERE").
 			WillReturnRows(lockRows)
+		// UpdateLockedUntilWithTx 回填 locked_until
+		mock.ExpectExec("UPDATE .*user.*SET.*locked_until").
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectRollback()
 
 		lockedReq := LoginRequest{Account: "lockeduser", Password: testPassword, EnterpriseID: "ent001"}
 		resp, err := svc.Login(t.Context(), lockedReq, "192.168.1.1")
-		assert.ErrorIs(t, err, ErrAccountLocked)
+		require.Error(t, err)
+		var lockErr *LockError
+		assert.True(t, errors.As(err, &lockErr), "锁定错误应为 *LockError 类型")
+		assert.Greater(t, lockErr.RemainingSeconds, 0, "剩余秒数应 > 0")
+		assert.NotEmpty(t, lockErr.LockedUntil, "lockedUntil 不应为空")
 		assert.Nil(t, resp)
 		assert.NoError(t, mock.ExpectationsWereMet())
 	})
@@ -343,7 +358,7 @@ func TestAuthService_Login(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("erruser", userHash, "错误用户", "ent001", nil, 1, nil, false, false, time.Now())
+			AddRow("erruser", userHash, "错误用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("erruser", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -361,7 +376,7 @@ func TestAuthService_Login(t *testing.T) {
 		assert.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("TC-L11-01-P10-密码错误未触发锁定", func(t *testing.T) {
+	t.Run("TC-L11-01-P10-密码错误触发锁定", func(t *testing.T) {
 		svc, mock, cleanup := newMockAuthService(t)
 		defer cleanup()
 
@@ -369,7 +384,7 @@ func TestAuthService_Login(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("pwerruser", wrongHash, "密码错误用户", "ent001", nil, 1, nil, false, false, time.Now())
+			AddRow("pwerruser", wrongHash, "密码错误用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("pwerruser", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -382,24 +397,26 @@ func TestAuthService_Login(t *testing.T) {
 		// 密码错误：主事务回滚
 		mock.ExpectRollback()
 
-		// 记录事务：Begin → USE → Insert → Commit
+		// 独立事务：Begin → USE → Insert → Count=5 → UPDATE locked_until → Commit → LockError
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec("INSERT INTO .*login_attempt").WillReturnResult(sqlmock.NewResult(1, 1))
-		mock.ExpectCommit()
-
-		// 检查事务：Begin → USE → Count（本次插入后5次，触发锁定）
-		mock.ExpectBegin()
-		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		lockRows2 := sqlmock.NewRows([]string{"count"}).AddRow(5)
 		mock.ExpectQuery("SELECT count\\(\\*\\) FROM .*login_attempt.*WHERE").
 			WillReturnRows(lockRows2)
-		mock.ExpectRollback()
+		// failCount >= 5 → UpdateLockedUntilWithTx
+		mock.ExpectExec("UPDATE .*user.*SET.*locked_until").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
 
 		pwErrReq := LoginRequest{Account: "pwerruser", Password: testPassword, EnterpriseID: "ent001"}
 		resp, err := svc.Login(t.Context(), pwErrReq, "192.168.1.1")
-		// 本次触发锁定（记录后 count=5）
-		assert.ErrorIs(t, err, ErrAccountLocked)
+		// 本次触发锁定（记录后 count=5）→ 返回 LockError
+		require.Error(t, err)
+		var lockErr11 *LockError
+		assert.True(t, errors.As(err, &lockErr11), "触发锁定应返回 *LockError")
+		assert.Greater(t, lockErr11.RemainingSeconds, 0)
+		assert.NotEmpty(t, lockErr11.LockedUntil)
 		assert.Nil(t, resp)
 		assert.NoError(t, mock.ExpectationsWereMet())
 	})
@@ -412,7 +429,7 @@ func TestAuthService_Login(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("pwerr2", wrongHash, "密码错误用户2", "ent001", nil, 1, nil, false, false, time.Now())
+			AddRow("pwerr2", wrongHash, "密码错误用户2", "ent001", nil, 1, nil, false, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("pwerr2", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -423,19 +440,14 @@ func TestAuthService_Login(t *testing.T) {
 
 		mock.ExpectRollback()
 
-		// 记录事务
+		// 独立事务：Begin → USE → Insert → Count=4(<5) → Commit → ErrWrongPassword
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec("INSERT INTO .*login_attempt").WillReturnResult(sqlmock.NewResult(1, 1))
-		mock.ExpectCommit()
-
-		// 检查事务：本次插入后4次，未触发
-		mock.ExpectBegin()
-		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		lockRows2 := sqlmock.NewRows([]string{"count"}).AddRow(4) // 4<5
 		mock.ExpectQuery("SELECT count\\(\\*\\) FROM .*login_attempt.*WHERE").
 			WillReturnRows(lockRows2)
-		mock.ExpectRollback()
+		mock.ExpectCommit()
 
 		pwErrReq := LoginRequest{Account: "pwerr2", Password: testPassword, EnterpriseID: "ent001"}
 		resp, err := svc.Login(t.Context(), pwErrReq, "192.168.1.1")
@@ -452,7 +464,7 @@ func TestAuthService_Login(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("norole", userHash, "无角色用户", "ent001", nil, 99, nil, false, false, time.Now())
+			AddRow("norole", userHash, "无角色用户", "ent001", nil, 99, nil, false, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("norole", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -462,6 +474,10 @@ func TestAuthService_Login(t *testing.T) {
 			WillReturnRows(lockRows)
 		mock.ExpectExec("INSERT INTO .*login_attempt").
 			WillReturnResult(sqlmock.NewResult(1, 1))
+
+		// tx.Model(&user).Update("locked_until", nil): 清除锁定
+		mock.ExpectExec("UPDATE .*user.*SET.*locked_until").
+			WillReturnResult(sqlmock.NewResult(0, 1))
 
 		// Role query fails
 		mock.ExpectQuery("SELECT \\* FROM .*role.*WHERE role_id").
@@ -540,7 +556,7 @@ func TestAuthService_ChangePassword(t *testing.T) {
 
 		// Query user
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("cpuser", oldHash, "改密用户", "ent001", nil, 1, nil, false, false, time.Now())
+			AddRow("cpuser", oldHash, "改密用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("cpuser", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -614,7 +630,7 @@ func TestAuthService_ChangePassword(t *testing.T) {
 		correctHash := testBcryptHash(t, "DifferentPassword@123")
 		mock.ExpectBegin()
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("cpuser2", correctHash, "用户", "ent001", nil, 1, nil, false, false, time.Now())
+			AddRow("cpuser2", correctHash, "用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("cpuser2", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -639,7 +655,7 @@ func TestAuthService_ChangePassword(t *testing.T) {
 		correctHash := testBcryptHash(t, oldPassword)
 		mock.ExpectBegin()
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("cpuser3", correctHash, "用户", "ent001", nil, 1, nil, false, false, time.Now())
+			AddRow("cpuser3", correctHash, "用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("cpuser3", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -664,7 +680,7 @@ func TestAuthService_ChangePassword(t *testing.T) {
 		correctHash := testBcryptHash(t, oldPassword)
 		mock.ExpectBegin()
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("cpuser4", correctHash, "用户", "ent001", nil, 1, nil, false, false, time.Now())
+			AddRow("cpuser4", correctHash, "用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("cpuser4", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -689,7 +705,7 @@ func TestAuthService_ChangePassword(t *testing.T) {
 		correctHash := testBcryptHash(t, oldPassword)
 		mock.ExpectBegin()
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("cpuser5", correctHash, "用户", "ent001", nil, 1, nil, false, false, time.Now())
+			AddRow("cpuser5", correctHash, "用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("cpuser5", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -737,7 +753,7 @@ func TestAuthService_GetProfile(t *testing.T) {
 		now := time.Now()
 		mock.ExpectBegin()
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("profileuser", "hash123", "张三", "ent001", &dept, 3, nil, false, false, now)
+			AddRow("profileuser", "hash123", "张三", "ent001", &dept, 3, nil, false, false, nil, now)
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("profileuser", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -783,7 +799,7 @@ func TestAuthService_GetProfile(t *testing.T) {
 		now := time.Now()
 		mock.ExpectBegin()
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("nodept", "hash456", "李四", "ent001", nil, 2, nil, true, false, now)
+			AddRow("nodept", "hash456", "李四", "ent001", nil, 2, nil, true, false, nil, now)
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("nodept", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -820,7 +836,7 @@ func TestAuthService_GetProfile(t *testing.T) {
 		now := time.Now()
 		mock.ExpectBegin()
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("nowecom", "hash789", "王五", "ent001", nil, 1, nil, false, false, now)
+			AddRow("nowecom", "hash789", "王五", "ent001", nil, 1, nil, false, false, nil, now)
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("nowecom", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -896,7 +912,7 @@ func TestAuthService_GetProfile(t *testing.T) {
 		now := time.Now()
 		mock.ExpectBegin()
 		userRows := sqlmock.NewRows(userColumns()).
-			AddRow("badrole", "hash", "坏角色", "ent001", nil, 99, nil, false, false, now)
+			AddRow("badrole", "hash", "坏角色", "ent001", nil, 99, nil, false, false, nil, now)
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 			WithArgs("badrole", sqlmock.AnyArg()).
 			WillReturnRows(userRows)
@@ -981,6 +997,240 @@ func TestValidatePasswordStrength(t *testing.T) {
 			}
 		})
 	}
+}
+
+// =============================================================================
+// TestLockError — LockError.Error() 方法
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号      | 名称                     | RemainingSeconds | 预期 Error() 输出                  |
+// |-----------|--------------------------|-----------------|------------------------------------|
+// | TC-LE01   | 正常格式化剩余分钟数      | 1800 (30min)    | "账号已锁定，请30分钟后重试"        |
+// | TC-LE02   | 119秒→1分钟（向下取整）   | 119             | "账号已锁定，请1分钟后重试"         |
+// | TC-LE03   | 120秒→2分钟              | 120             | "账号已锁定，请2分钟后重试"         |
+// | TC-LE04   | 1秒→最少1分钟            | 1               | "账号已锁定，请1分钟后重试"         |
+// | TC-LE05   | 0秒→最少1分钟            | 0               | "账号已锁定，请1分钟后重试"         |
+
+func TestLockError(t *testing.T) {
+	tests := []struct {
+		name             string
+		remainingSeconds int
+		lockedUntil      string
+		wantErrorMsg     string
+	}{
+		{"TC-LE01-正常格式化30分钟", 1800, "2026-05-23T15:30:00Z", "账号已锁定，请30分钟后重试"},
+		{"TC-LE02-119秒向下取整为1分钟", 119, "2026-05-23T15:02:00Z", "账号已锁定，请1分钟后重试"},
+		{"TC-LE03-120秒=2分钟", 120, "2026-05-23T15:02:00Z", "账号已锁定，请2分钟后重试"},
+		{"TC-LE04-1秒最少1分钟", 1, "2026-05-23T15:00:01Z", "账号已锁定，请1分钟后重试"},
+		{"TC-LE05-0秒最少1分钟", 0, "2026-05-23T15:00:00Z", "账号已锁定，请1分钟后重试"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lockErr := &LockError{
+				RemainingSeconds: tt.remainingSeconds,
+				LockedUntil:      tt.lockedUntil,
+			}
+			assert.Equal(t, tt.wantErrorMsg, lockErr.Error())
+		})
+	}
+}
+
+// =============================================================================
+// TestAuthService_Login_LockedAdvanced — 登录锁定增强场景
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号    | 名称                                   | 关键条件                                         | 预期结果                     |
+// |---------|---------------------------------------|-------------------------------------------------|-----------------------------|
+// | TC-L13  | locked_until在有效期内→LockError       | LockedUntil=now+20min, 不查 count               | LockError(remaining>0)       |
+// | TC-L14  | locked_until已过期→异步清除+正常登录    | LockedUntil=now-5min, 密码正确, 不查 count      | LoginResponse(nil error)     |
+// | TC-L15  | locked_until=NULL+count>=5→保底回填     | locked_until=nil, count=5, 回填+LockError       | LockError(remaining>0)       |
+// | TC-L16  | 密码错误后独立事务USE失败→降级          | 密码错误, recTx USE 失败, 不崩溃                | ErrWrongPassword             |
+// | TC-L17  | 密码错误后失败次数刚好=5→LockError      | 主tx count=4(<5), recTx count=5, 设置locked_until | LockError(remaining>0)       |
+
+func TestAuthService_Login_LockedAdvanced(t *testing.T) {
+
+	// TC-L13: locked_until 在有效期内 → 直接返回 LockError（不查 count）
+	t.Run("TC-L13-locked_until有效期内返回LockError", func(t *testing.T) {
+		svc, mock, cleanup := newMockAuthService(t)
+		defer cleanup()
+
+		userHash := testBcryptHash(t, testPassword)
+		futureLock := time.Now().Add(20 * time.Minute)
+
+		mock.ExpectBegin()
+		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
+		userRows := sqlmock.NewRows(userColumns()).
+			AddRow("lockedfuture", userHash, "未来锁定用户", "ent001", nil, 1, nil, false, false, &futureLock, time.Now())
+		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+			WithArgs("lockedfuture", sqlmock.AnyArg()).
+			WillReturnRows(userRows)
+		// isAccountLocked: LockedUntil.After(now) → LockError，不查 count
+		mock.ExpectRollback()
+
+		req := LoginRequest{Account: "lockedfuture", Password: testPassword, EnterpriseID: "ent001"}
+		resp, err := svc.Login(t.Context(), req, "192.168.1.1")
+		require.Error(t, err)
+		var lockErr *LockError
+		assert.True(t, errors.As(err, &lockErr), "应返回 *LockError")
+		assert.Greater(t, lockErr.RemainingSeconds, 0, "剩余秒数应>0")
+		assert.NotEmpty(t, lockErr.LockedUntil)
+		assert.Nil(t, resp)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// TC-L14: locked_until 已过期 → 异步清除 + 正常登录（不查 count）
+	t.Run("TC-L14-locked_until已过期正常登录", func(t *testing.T) {
+		svc, mock, cleanup := newMockAuthService(t)
+		defer cleanup()
+
+		userHash := testBcryptHash(t, testPassword)
+		expiredLock := time.Now().Add(-5 * time.Minute)
+
+		mock.ExpectBegin()
+		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
+		userRows := sqlmock.NewRows(userColumns()).
+			AddRow("expiredlock", userHash, "过期锁定用户", "ent001", nil, 1, nil, false, false, &expiredLock, time.Now())
+		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+			WithArgs("expiredlock", sqlmock.AnyArg()).
+			WillReturnRows(userRows)
+		// isAccountLocked: LockedUntil 已过期 → goroutine 异步清除（独立事务不受 mock 控制）→ 返回 nil
+		// 继续正常登录流程
+		mock.ExpectExec("INSERT INTO .*login_attempt").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		// tx.Model(&user).Update("locked_until", nil) 在主事务内
+		mock.ExpectExec("UPDATE .*user.*SET.*locked_until").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		roleRows := sqlmock.NewRows(roleColumns()).
+			AddRow(1, "管理员", "platform", "policy_1", "系统管理员")
+		mock.ExpectQuery("SELECT \\* FROM .*role.*WHERE role_id").
+			WithArgs(1, sqlmock.AnyArg()).
+			WillReturnRows(roleRows)
+		mock.ExpectCommit()
+
+		req := LoginRequest{Account: "expiredlock", Password: testPassword, EnterpriseID: "ent001"}
+		resp, err := svc.Login(t.Context(), req, "192.168.1.1")
+		require.NoError(t, err, "locked_until 过期后应正常登录")
+		require.NotNil(t, resp)
+		assert.Equal(t, "expiredlock", resp.UserID)
+		// 注意：goroutine 异步清除操作不会阻塞，ExpectationsWereMet 可能因 goroutine 产生的
+		// Begin/USE/UPDATE/Commit 调用顺序不确定而失败，因此此处不调用 ExpectationsWereMet。
+		// 登录成功即已验证核心逻辑。
+	})
+
+	// TC-L15: locked_until=NULL + login_attempt>=5 → 保底回填 + LockError
+	t.Run("TC-L15-locked_until为空且count达到阈值", func(t *testing.T) {
+		svc, mock, cleanup := newMockAuthService(t)
+		defer cleanup()
+
+		userHash := testBcryptHash(t, testPassword)
+		mock.ExpectBegin()
+		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
+		// locked_until=NULL（正常用户）
+		userRows := sqlmock.NewRows(userColumns()).
+			AddRow("fallback", userHash, "保底用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
+		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+			WithArgs("fallback", sqlmock.AnyArg()).
+			WillReturnRows(userRows)
+		// isAccountLocked: locked_until nil → 查 count → 5>=5 → UpdateLockedUntilWithTx → LockError
+		lockRows := sqlmock.NewRows([]string{"count"}).AddRow(5)
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM .*login_attempt.*WHERE").
+			WillReturnRows(lockRows)
+		mock.ExpectExec("UPDATE .*user.*SET.*locked_until").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectRollback()
+
+		req := LoginRequest{Account: "fallback", Password: testPassword, EnterpriseID: "ent001"}
+		resp, err := svc.Login(t.Context(), req, "192.168.1.1")
+		require.Error(t, err)
+		var lockErr *LockError
+		assert.True(t, errors.As(err, &lockErr), "保底逻辑应返回 *LockError")
+		assert.Greater(t, lockErr.RemainingSeconds, 0)
+		assert.Nil(t, resp)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// TC-L16: 密码错误后独立事务 USE 失败 → 降级返回 ErrWrongPassword（不崩溃）
+	t.Run("TC-L16-密码错误后独立事务USE失败降级", func(t *testing.T) {
+		svc, mock, cleanup := newMockAuthService(t)
+		defer cleanup()
+
+		wrongHash := testBcryptHash(t, "wrongpassword")
+		mock.ExpectBegin()
+		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
+		userRows := sqlmock.NewRows(userColumns()).
+			AddRow("downgrade", wrongHash, "降级用户", "ent001", nil, 1, nil, false, false, nil, time.Now())
+		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+			WithArgs("downgrade", sqlmock.AnyArg()).
+			WillReturnRows(userRows)
+
+		// isAccountLocked: count=2 < 5 → 未锁定
+		lockRows := sqlmock.NewRows([]string{"count"}).AddRow(2)
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM .*login_attempt.*WHERE").
+			WillReturnRows(lockRows)
+
+		// bcrypt 不匹配 → 主事务回滚
+		mock.ExpectRollback()
+
+		// 独立事务：Begin → USE 失败 → Rollback → 降级返回 ErrWrongPassword
+		mock.ExpectBegin()
+		mock.ExpectExec("USE tenant_ent001").WillReturnError(errors.New("unknown schema"))
+		mock.ExpectRollback()
+
+		req := LoginRequest{Account: "downgrade", Password: testPassword, EnterpriseID: "ent001"}
+		resp, err := svc.Login(t.Context(), req, "192.168.1.1")
+		assert.ErrorIs(t, err, ErrWrongPassword, "独立事务失败应降级返回 ErrWrongPassword")
+		assert.Nil(t, resp)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// TC-L17: 密码错误后失败次数刚好=5 → 设置 locked_until + 返回 LockError
+	t.Run("TC-L17-密码错误失败次数刚好等于5触发锁定", func(t *testing.T) {
+		svc, mock, cleanup := newMockAuthService(t)
+		defer cleanup()
+
+		wrongHash := testBcryptHash(t, "wrongpassword")
+		mock.ExpectBegin()
+		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
+		userRows := sqlmock.NewRows(userColumns()).
+			AddRow("exact5", wrongHash, "刚好5次", "ent001", nil, 1, nil, false, false, nil, time.Now())
+		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+			WithArgs("exact5", sqlmock.AnyArg()).
+			WillReturnRows(userRows)
+
+		// isAccountLocked: count=4 < 5 → 未锁定
+		lockRows := sqlmock.NewRows([]string{"count"}).AddRow(4)
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM .*login_attempt.*WHERE").
+			WillReturnRows(lockRows)
+
+		// 密码错误 → 主事务回滚
+		mock.ExpectRollback()
+
+		// 独立事务：Begin → USE → Insert → Count=5 → UPDATE locked_until → Commit → LockError
+		mock.ExpectBegin()
+		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("INSERT INTO .*login_attempt").WillReturnResult(sqlmock.NewResult(1, 1))
+		lockRows2 := sqlmock.NewRows([]string{"count"}).AddRow(5)
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM .*login_attempt.*WHERE").
+			WillReturnRows(lockRows2)
+		mock.ExpectExec("UPDATE .*user.*SET.*locked_until").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		req := LoginRequest{Account: "exact5", Password: testPassword, EnterpriseID: "ent001"}
+		resp, err := svc.Login(t.Context(), req, "192.168.1.1")
+		require.Error(t, err)
+		var lockErr *LockError
+		assert.True(t, errors.As(err, &lockErr), "刚好5次失败应返回 *LockError")
+		assert.Greater(t, lockErr.RemainingSeconds, 0)
+		assert.NotEmpty(t, lockErr.LockedUntil)
+		assert.Nil(t, resp)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 // =============================================================================

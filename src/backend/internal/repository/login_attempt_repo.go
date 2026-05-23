@@ -7,6 +7,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"yiyan-backend/internal/model"
@@ -84,4 +85,37 @@ func (r *LoginAttemptRepo) CountRecentFailuresWithTx(tx *gorm.DB, ctx context.Co
 		Where("user_account = ? AND success = 0 AND attempt_time >= ?", account, since).
 		Count(&count).Error
 	return count, err
+}
+
+// UpdateLockedUntilWithTx 在事务内更新用户锁定到期时间
+//
+// 功能描述：调用方已通过 USE 切换到正确 Schema，在事务内更新 user 表 locked_until 字段。
+// 传入 nil 表示清除锁定状态。
+//
+// @param tx *gorm.DB 租户 Schema 事务实例（调用方已执行 USE）
+// @param account string 用户账号
+// @param lockedUntil *time.Time 锁定到期时间（nil = 清除锁定）
+// @return error 更新失败时返回错误
+func (r *LoginAttemptRepo) UpdateLockedUntilWithTx(tx *gorm.DB, account string, lockedUntil *time.Time) error {
+	return tx.Model(&model.User{}).Where("account = ?", account).Update("locked_until", lockedUntil).Error
+}
+
+// CleanupOldAttempts 清理超过保留天数的登录尝试记录
+//
+// 功能描述：删除指定 Schema 中 attempt_time 早于 cutoff 时间的登录尝试记录，
+// 防止 login_attempt 表无限膨胀。
+//
+// @param schema string Schema 名称（如 "tenant_xxx"）
+// @param retentionDays int 保留天数，超过此天数的记录将被删除
+// @return int64 被删除的记录数
+// @return error 删除失败时返回错误
+func (r *LoginAttemptRepo) CleanupOldAttempts(schema string, retentionDays int) (int64, error) {
+	cutoff := time.Now().AddDate(0, 0, -retentionDays)
+	result := r.DB().Table(r.Tn(schema, "login_attempt")).
+		Where("attempt_time < ?", cutoff).
+		Delete(&model.LoginAttempt{})
+	if result.Error != nil {
+		return 0, fmt.Errorf("清理登录尝试记录失败: %w", result.Error)
+	}
+	return result.RowsAffected, nil
 }

@@ -137,9 +137,10 @@ func TestMapAuthServiceError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			httpStatus, code := mapAuthServiceError(tt.err)
+			httpStatus, code, data := mapAuthServiceError(tt.err)
 			assert.Equal(t, tt.wantHTTPStatus, httpStatus, "HTTP 状态码不匹配")
 			assert.Equal(t, tt.wantCode, code, "业务错误码不匹配")
+			assert.Nil(t, data, "非 LockError 时 data 应为 nil")
 		})
 	}
 }
@@ -540,7 +541,19 @@ func TestHandler_GetProfile(t *testing.T) {
 //  1. 员工账号密码登录（验证 NeedChangePassword=true）
 //  2. 修改密码（使用登录返回的 user_id 和新密码）
 //  3. 查询个人信息（验证 WecomBound=false, IsFirstLogin=false）
-func TestAuthHandler_Integration_LoginToProfile(t *testing.T) {
+// ==================== 三明治集成测试：登录→改密→查信息完整流程（3 独立步骤） ====================
+
+// TestAuthHandler_Integration_LoginToProfile_Step1 登录成功流程
+//
+// 测试方法：三明治集成测试
+//
+//	上层（Driver）：httptest 构造 HTTP 请求
+//	目标层：Login handler 闭包（注入真实 AuthService + mock DB）
+//	下层（Stub）：sqlmock 模拟数据库操作
+//
+// 注意：此处独立测试，避免多步骤测试中异步 CleanupOldAttempts goroutine
+// 与后续 mock.ExpectBegin 的 race。sqlmock v1.5.2 非 goroutine-safe。
+func TestAuthHandler_Integration_Login(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	gormDB, mock, cleanup := newMockHandlerDB(t)
@@ -554,18 +567,16 @@ func TestAuthHandler_Integration_LoginToProfile(t *testing.T) {
 	testPwd := "Test@123456"
 	userHash := testBcryptHash(t, testPwd)
 	userColumnsForHandler := []string{"account", "password_hash", "name", "enterprise_id",
-		"department", "role_id", "wecom_openid", "is_first_login", "is_disabled", "created_at"}
+		"department", "role_id", "wecom_openid", "is_first_login", "is_disabled", "locked_until", "created_at"}
 	roleColumnsForHandler := []string{"role_id", "name", "level", "policy_id", "description"}
 
-	// ==============================
-	// Step 1: Login 成功
-	// ==============================
+	now := mustParseTime("2025-01-15T10:30:00Z")
+
 	mock.ExpectBegin()
 	mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 
-	now := mustParseTime("2025-01-15T10:30:00Z")
 	userRows := sqlmock.NewRows(userColumnsForHandler).
-		AddRow("emp001", userHash, "测试员工", "ent001", nil, 5, nil, true, false, now)
+		AddRow("emp001", userHash, "测试员工", "ent001", nil, 5, nil, true, false, nil, now)
 	mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 		WithArgs("emp001", sqlmock.AnyArg()).
 		WillReturnRows(userRows)
@@ -575,7 +586,9 @@ func TestAuthHandler_Integration_LoginToProfile(t *testing.T) {
 		WillReturnRows(lockRows)
 	mock.ExpectExec("INSERT INTO .*login_attempt").
 		WillReturnResult(sqlmock.NewResult(1, 1))
-
+	// tx.Model(&user).Update("locked_until", nil): 清除登录锁定
+	mock.ExpectExec("UPDATE .*user.*SET.*locked_until").
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	roleRows := sqlmock.NewRows(roleColumnsForHandler).
 		AddRow(5, "普通员工", "tenant", "policy_5", "普通员工角色")
 	mock.ExpectQuery("SELECT \\* FROM .*role.*WHERE role_id").
@@ -608,17 +621,34 @@ func TestAuthHandler_Integration_LoginToProfile(t *testing.T) {
 	assert.Equal(t, true, loginData["needChangePassword"])
 	assert.NotEmpty(t, loginData["token"])
 
-	// ==============================
-	// Step 2: ChangePassword 修改密码
-	// ==============================
+	// 不验证 mock.ExpectationsWereMet()：Login 会异步启动 CleanupOldAttempts goroutine
+}
+
+// TestAuthHandler_Integration_ChangePassword 独立改密流程
+func TestAuthHandler_Integration_ChangePassword(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	gormDB, mock, cleanup := newMockHandlerDB(t)
+	defer cleanup()
+
+	svc := service.NewAuthService(gormDB, "test-jwt-secret", 24, config.WeComConfig{},
+		repository.NewLoginAttemptRepo(gormDB),
+		repository.NewWecomBindingRepo(gormDB),
+	)
+
+	testPwd := "Test@123456"
+	userHash := testBcryptHash(t, testPwd)
+	userColumnsForHandler := []string{"account", "password_hash", "name", "enterprise_id",
+		"department", "role_id", "wecom_openid", "is_first_login", "is_disabled", "locked_until", "created_at"}
+	now := mustParseTime("2025-01-15T10:30:00Z")
+
 	mock.ExpectBegin()
-	userRows2 := sqlmock.NewRows(userColumnsForHandler).
-		AddRow("emp001", userHash, "测试员工", "ent001", nil, 5, nil, true, false, now)
+	userRows := sqlmock.NewRows(userColumnsForHandler).
+		AddRow("emp001", userHash, "测试员工", "ent001", nil, 5, nil, true, false, nil, now)
 	mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 		WithArgs("emp001", sqlmock.AnyArg()).
-		WillReturnRows(userRows2)
-
-	// 密码更新：在 tx 上直接执行 Updates（GORM 不重复包裹事务）
+		WillReturnRows(userRows)
+	// 密码更新：在 tx 上直接执行 Updates
 	mock.ExpectExec("UPDATE .*user.*SET.*password_hash").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -640,23 +670,38 @@ func TestAuthHandler_Integration_LoginToProfile(t *testing.T) {
 	json.Unmarshal(cpW.Body.Bytes(), &cpResp)
 	assert.Equal(t, 0, cpResp.Code)
 
-	// ==============================
-	// Step 3: GetProfile 查询信息
-	// ==============================
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestAuthHandler_Integration_GetProfile 独立查询个人信息流程
+func TestAuthHandler_Integration_GetProfile(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	gormDB, mock, cleanup := newMockHandlerDB(t)
+	defer cleanup()
+
+	svc := service.NewAuthService(gormDB, "test-jwt-secret", 24, config.WeComConfig{},
+		repository.NewLoginAttemptRepo(gormDB),
+		repository.NewWecomBindingRepo(gormDB),
+	)
+
+	userColumnsForHandler := []string{"account", "password_hash", "name", "enterprise_id",
+		"department", "role_id", "wecom_openid", "is_first_login", "is_disabled", "locked_until", "created_at"}
+	roleColumnsForHandler := []string{"role_id", "name", "level", "policy_id", "description"}
+	now := mustParseTime("2025-01-15T10:30:00Z")
+
 	mock.ExpectBegin()
-	userRows3 := sqlmock.NewRows(userColumnsForHandler).
-		AddRow("emp001", "new_hash_xxx", "测试员工", "ent001", nil, 5, nil, false, false, now)
+	userRows := sqlmock.NewRows(userColumnsForHandler).
+		AddRow("emp001", "new_hash_xxx", "测试员工", "ent001", nil, 5, nil, false, false, nil, now)
 	mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
 		WithArgs("emp001", sqlmock.AnyArg()).
-		WillReturnRows(userRows3)
-
+		WillReturnRows(userRows)
 	roleRows3 := sqlmock.NewRows(roleColumnsForHandler).
 		AddRow(5, "普通员工", "tenant", "policy_5", "普通员工角色")
 	mock.ExpectQuery("SELECT \\* FROM .*role.*WHERE role_id").
 		WithArgs(5, sqlmock.AnyArg()).
 		WillReturnRows(roleRows3)
-
-	// WecomBinding: not found (empty result → gorm.ErrRecordNotFound)
+	// WecomBinding: not found
 	wbRows := sqlmock.NewRows([]string{"id", "user_account", "wecom_openid", "bind_time"})
 	mock.ExpectQuery("SELECT \\* FROM .*wecom_binding.*WHERE user_account").
 		WithArgs("emp001", sqlmock.AnyArg()).
@@ -684,6 +729,108 @@ func TestAuthHandler_Integration_LoginToProfile(t *testing.T) {
 	assert.Equal(t, "ent001", profileData["enterpriseId"])
 	assert.Equal(t, false, profileData["wecomBound"])
 	assert.Equal(t, false, profileData["isFirstLogin"])
+
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+// =============================================================================
+// TestMapAuthServiceError_LockError — mapAuthServiceError 针对 LockError 的增强测试
+// =============================================================================
+//
+// 功能描述：验证 mapAuthServiceError 能正确识别 *service.LockError，提取 remainingSeconds 和
+// lockedUntil 放入响应 data 中。
+//
+// 测试方法：黑盒等价类 — LockError 有效值
+//
+// 测试用例表：
+//
+// | 编号       | 名称                       | 输入 LockError                        | 预期 HTTP | 预期 code              | 预期 data                                   |
+// |------------|----------------------------|--------------------------------------|----------|------------------------|---------------------------------------------|
+// | TC-ME09    | LockError→400+AccountLocked+数据 | {RemainingSeconds:1380, LockedUntil:"2026-05-23T15:30:00Z"} | 400      | ErrCodeAccountLocked(2002) | remainingSeconds=1380, lockedUntil 一致        |
+
+func TestMapAuthServiceError_LockError(t *testing.T) {
+	lockErr := &service.LockError{
+		RemainingSeconds: 1380,
+		LockedUntil:      "2026-05-23T15:30:00Z",
+	}
+
+	httpStatus, code, data := mapAuthServiceError(lockErr)
+
+	assert.Equal(t, http.StatusBadRequest, httpStatus, "HTTP 状态码应为 400")
+	assert.Equal(t, model.ErrCodeAccountLocked, code, "业务错误码应为 ErrCodeAccountLocked(2002)")
+
+	// 验证 data 包含剩余秒数和锁定到期时间
+	require.NotNil(t, data, "LockError 时 data 不应为 nil")
+	dataMap, ok := data.(map[string]interface{})
+	require.True(t, ok, "data 应为 map[string]interface{}")
+	assert.Equal(t, 1380, dataMap["remainingSeconds"], "remainingSeconds 不匹配")
+	assert.Equal(t, "2026-05-23T15:30:00Z", dataMap["lockedUntil"], "lockedUntil 不匹配")
+}
+
+// =============================================================================
+// TestLogin_LockedResponse — handler 层 LockError 完整响应
+// =============================================================================
+//
+// 功能描述：模拟 Login handler 在 service 返回 LockError 时的完整 HTTP 响应路径，
+// 验证响应 JSON 中 data 字段包含 remainingSeconds 和 lockedUntil。
+//
+// 测试方法：三明治集成测试
+//   上层（Driver）：httptest 发送 HTTP 请求
+//   目标层：Login handler 闭包（注入真实 AuthService + mock DB）
+//   底层（Stub）：sqlmock 模拟 DB 返回锁定用户
+
+func TestLogin_LockedResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	svc, mock, cleanup := newMockHandlerAuthService(t)
+	defer cleanup()
+
+	// 构造一个 LockedUntil 在未来 20 分钟的用户，isAccountLocked 直接返回 LockError
+	futureLock := time.Now().Add(20 * time.Minute)
+
+	mock.ExpectBegin()
+	mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
+	userHash := testBcryptHash(t, "Test@123456")
+	userColumnsForHandler := []string{"account", "password_hash", "name", "enterprise_id",
+		"department", "role_id", "wecom_openid", "is_first_login", "is_disabled", "locked_until", "created_at"}
+	userRows := sqlmock.NewRows(userColumnsForHandler).
+		AddRow("lockeduser", userHash, "锁定用户", "ent001", nil, 1, nil, false, false, &futureLock, time.Now())
+	mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
+		WithArgs("lockeduser", sqlmock.AnyArg()).
+		WillReturnRows(userRows)
+	// isAccountLocked: LockedUntil.After(now) → LockError，不查 count
+	mock.ExpectRollback()
+
+	body, _ := json.Marshal(service.LoginRequest{
+		Account:      "lockeduser",
+		Password:     "Test@123456",
+		EnterpriseID: "ent001",
+	})
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/api/v1/auth/login", bytes.NewBuffer(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	handler := Login(svc)
+	handler(c)
+
+	// 验证 HTTP 状态码
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+
+	// 解析响应体
+	var resp model.Response
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+
+	// 验证业务错误码
+	assert.Equal(t, model.ErrCodeAccountLocked, resp.Code)
+	assert.Contains(t, resp.Message, "账号已锁定")
+
+	// 验证 data 中包含 remainingSeconds 和 lockedUntil
+	require.NotNil(t, resp.Data, "锁定响应 data 不应为 nil")
+	dataMap, ok := resp.Data.(map[string]interface{})
+	require.True(t, ok, "data 应为 map[string]interface{}")
+	assert.NotZero(t, dataMap["remainingSeconds"], "remainingSeconds 不应为零")
+	assert.NotEmpty(t, dataMap["lockedUntil"], "lockedUntil 不应为空")
 
 	assert.NoError(t, mock.ExpectationsWereMet())
 }

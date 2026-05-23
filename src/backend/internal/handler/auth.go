@@ -20,33 +20,42 @@ import (
 	"yiyan-backend/internal/service"
 )
 
-// mapAuthServiceError 将 AuthService 层 sentinel error 映射为 HTTP 状态码和业务错误码
+// mapAuthServiceError 将 AuthService 层 error 映射为 HTTP 状态码、业务错误码和附加数据
 //
-// 功能描述：根据 errors.Is 匹配 service 层定义的哨兵错误，返回对应的 HTTP 状态码
-// 和业务错误码。注意 ErrUserNotFound 被映射为 ErrCodeWrongPassword（不暴露用户是否存在）
+// 功能描述：根据 errors.As 优先识别 LockError（携带剩余锁定时间），
+// 其次用 errors.Is 匹配其他哨兵错误。ErrUserNotFound 被映射为 ErrCodeWrongPassword（不暴露用户是否存在）
 //
 // @param err error service 层返回的错误
 // @return int HTTP 状态码（如 400/500）
 // @return int 业务错误码（如 ErrCodeWrongPassword）
-func mapAuthServiceError(err error) (int, int) {
+// @return interface{} 附加数据（LockError 时含 remainingSeconds/lockedUntil，其他情况为 nil）
+func mapAuthServiceError(err error) (int, int, interface{}) {
+	// 优先识别 LockError，提取剩余锁定时间信息附带到响应 data 中
+	var lockErr *service.LockError
+	if errors.As(err, &lockErr) {
+		return http.StatusBadRequest, model.ErrCodeAccountLocked, map[string]interface{}{
+			"remainingSeconds": lockErr.RemainingSeconds,
+			"lockedUntil":      lockErr.LockedUntil,
+		}
+	}
 	switch {
 	case errors.Is(err, service.ErrUserNotFound):
 		// 不暴露账号是否存在，统一返回"账号或密码错误"
-		return http.StatusBadRequest, model.ErrCodeWrongPassword
+		return http.StatusBadRequest, model.ErrCodeWrongPassword, nil
 	case errors.Is(err, service.ErrAccountLocked):
-		return http.StatusBadRequest, model.ErrCodeAccountLocked
+		return http.StatusBadRequest, model.ErrCodeAccountLocked, nil
 	case errors.Is(err, service.ErrAccountDisabled):
-		return http.StatusBadRequest, model.ErrCodeAccountDisabled
+		return http.StatusBadRequest, model.ErrCodeAccountDisabled, nil
 	case errors.Is(err, service.ErrWrongPassword):
-		return http.StatusBadRequest, model.ErrCodeWrongPassword
+		return http.StatusBadRequest, model.ErrCodeWrongPassword, nil
 	case errors.Is(err, service.ErrWeComUnbound):
-		return http.StatusBadRequest, model.ErrCodeWeComUnbound
+		return http.StatusBadRequest, model.ErrCodeWeComUnbound, nil
 	case errors.Is(err, service.ErrWeakPassword):
-		return http.StatusBadRequest, model.ErrCodeWeakPassword
+		return http.StatusBadRequest, model.ErrCodeWeakPassword, nil
 	case errors.Is(err, service.ErrWrongOldPassword):
-		return http.StatusBadRequest, model.ErrCodeWrongOldPassword
+		return http.StatusBadRequest, model.ErrCodeWrongOldPassword, nil
 	default:
-		return http.StatusInternalServerError, model.ErrCodeInternalServer
+		return http.StatusInternalServerError, model.ErrCodeInternalServer, nil
 	}
 }
 
@@ -70,8 +79,12 @@ func Login(svc *service.AuthService) gin.HandlerFunc {
 		}
 		resp, err := svc.Login(c.Request.Context(), req, c.ClientIP())
 		if err != nil {
-			httpStatus, code := mapAuthServiceError(err)
-			Error(c, httpStatus, code, err.Error())
+			httpStatus, code, data := mapAuthServiceError(err)
+			if data != nil {
+				ErrorWithData(c, httpStatus, code, err.Error(), data)
+			} else {
+				Error(c, httpStatus, code, err.Error())
+			}
 			return
 		}
 		Success(c, resp)
@@ -98,8 +111,12 @@ func LoginWeCom(svc *service.AuthService) gin.HandlerFunc {
 		}
 		resp, err := svc.LoginWeCom(c.Request.Context(), req, c.ClientIP())
 		if err != nil {
-			httpStatus, code := mapAuthServiceError(err)
-			Error(c, httpStatus, code, err.Error())
+			httpStatus, code, data := mapAuthServiceError(err)
+			if data != nil {
+				ErrorWithData(c, httpStatus, code, err.Error(), data)
+			} else {
+				Error(c, httpStatus, code, err.Error())
+			}
 			return
 		}
 		Success(c, resp)
@@ -170,8 +187,12 @@ func ChangePassword(svc *service.AuthService) gin.HandlerFunc {
 		db := c.MustGet("db").(*gorm.DB)
 
 		if err := svc.ChangePassword(c.Request.Context(), db, uid, req); err != nil {
-			httpStatus, code := mapAuthServiceError(err)
-			Error(c, httpStatus, code, err.Error())
+			httpStatus, code, data := mapAuthServiceError(err)
+			if data != nil {
+				ErrorWithData(c, httpStatus, code, err.Error(), data)
+			} else {
+				Error(c, httpStatus, code, err.Error())
+			}
 			return
 		}
 		Success(c, nil)
@@ -201,8 +222,12 @@ func GetProfile(svc *service.AuthService) gin.HandlerFunc {
 
 		resp, err := svc.GetProfile(c.Request.Context(), db, uid)
 		if err != nil {
-			httpStatus, code := mapAuthServiceError(err)
-			Error(c, httpStatus, code, err.Error())
+			httpStatus, code, data := mapAuthServiceError(err)
+			if data != nil {
+				ErrorWithData(c, httpStatus, code, err.Error(), data)
+			} else {
+				Error(c, httpStatus, code, err.Error())
+			}
 			return
 		}
 		Success(c, resp)

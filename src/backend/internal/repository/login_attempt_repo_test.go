@@ -358,3 +358,141 @@ func TestLoginAttemptRepo_CountRecentFailuresWithTx_Boundary(t *testing.T) {
 		assert.Equal(t, int64(0), count)
 	})
 }
+
+// =============================================================================
+// TestLoginAttemptRepo_UpdateLockedUntilWithTx — 事务内更新锁定到期时间
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号      | 名称                     | 路径       | 输入 lockedUntil         | 预期结果                              |
+// |-----------|--------------------------|-----------|-------------------------|--------------------------------------|
+// | TC-UL01   | P1-设置未来锁定时间       | P1 主路径   | &futureTime             | error=nil, RowsAffected=1            |
+// | TC-UL02   | P2-清除锁定时间(nil)      | P2 分支    | nil                     | error=nil, RowsAffected=1            |
+// | TC-UL03   | P3-用户不存在            | P3 异常路径 | &futureTime, RowsAffected=0 | error=nil（UPDATE 不报错）              |
+
+func TestLoginAttemptRepo_UpdateLockedUntilWithTx(t *testing.T) {
+	futureTime := fixedTime().Add(30 * time.Minute)
+
+	tests := []struct {
+		name        string
+		lockedUntil *time.Time
+		mockSetup   func(mock sqlmock.Sqlmock)
+	}{
+		{
+			name:        "TC-UL01-设置未来锁定时间",
+			lockedUntil: &futureTime,
+			mockSetup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				// GORM: UPDATE `user` SET `locked_until`=? WHERE account = ?
+				mock.ExpectExec("UPDATE .*user.*SET.*locked_until.*WHERE.*account").
+					WillReturnResult(sqlmock.NewResult(0, 1))
+			},
+		},
+		{
+			name:        "TC-UL02-清除锁定时间传nil",
+			lockedUntil: nil,
+			mockSetup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				mock.ExpectExec("UPDATE .*user.*SET.*locked_until.*WHERE.*account").
+					WillReturnResult(sqlmock.NewResult(0, 1))
+			},
+		},
+		{
+			name:        "TC-UL03-用户不存在更新零行",
+			lockedUntil: &futureTime,
+			mockSetup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				mock.ExpectExec("UPDATE .*user.*SET.*locked_until.*WHERE.*account").
+					WillReturnResult(sqlmock.NewResult(0, 0))
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gormDB, mock, cleanup := newMockGormDB(t)
+			defer cleanup()
+
+			tt.mockSetup(mock)
+
+			tx := gormDB.Begin()
+			repo := NewLoginAttemptRepo(gormDB)
+			err := repo.UpdateLockedUntilWithTx(tx, "testuser", tt.lockedUntil)
+			assert.NoError(t, err, "UpdateLockedUntilWithTx 不应返回错误（UPDATE 无匹配行也视为成功）")
+		})
+	}
+}
+
+// =============================================================================
+// TestLoginAttemptRepo_CleanupOldAttempts — 清理过期登录尝试记录
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号      | 名称                     | 路径       | 输入 retentionDays | 预期结果              |
+// |-----------|--------------------------|-----------|--------------------|------------------------|
+// | TC-CL01   | P1-清理30天前记录         | P1 主路径   | 30                 | RowsAffected>0         |
+// | TC-CL02   | P2-retentionDays=0清理全部 | P2 边界值  | 0                  | RowsAffected>0         |
+// | TC-CL03   | P3-无旧记录返回0          | P3 边界值  | 30                 | RowsAffected=0         |
+
+func TestLoginAttemptRepo_CleanupOldAttempts(t *testing.T) {
+	schema := "tenant_ent001"
+
+	tests := []struct {
+		name          string
+		retentionDays int
+		mockSetup     func(mock sqlmock.Sqlmock)
+		wantAffected  int64
+	}{
+		{
+			name:          "TC-CL01-清理30天前记录",
+			retentionDays: 30,
+			mockSetup: func(mock sqlmock.Sqlmock) {
+				// GORM Delete 在非事务 DB 上自动包裹 Begin/Commit
+				mock.ExpectBegin()
+				mock.ExpectExec("DELETE FROM .*login_attempt.*WHERE.*attempt_time").
+					WillReturnResult(sqlmock.NewResult(0, 5))
+				mock.ExpectCommit()
+			},
+			wantAffected: 5,
+		},
+		{
+			name:          "TC-CL02-retentionDays为零清理全部",
+			retentionDays: 0,
+			mockSetup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				mock.ExpectExec("DELETE FROM .*login_attempt.*WHERE.*attempt_time").
+					WillReturnResult(sqlmock.NewResult(0, 10))
+				mock.ExpectCommit()
+			},
+			wantAffected: 10,
+		},
+		{
+			name:          "TC-CL03-无旧记录返回零",
+			retentionDays: 30,
+			mockSetup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				mock.ExpectExec("DELETE FROM .*login_attempt.*WHERE.*attempt_time").
+					WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectCommit()
+			},
+			wantAffected: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gormDB, mock, cleanup := newMockGormDB(t)
+			defer cleanup()
+
+			tt.mockSetup(mock)
+
+			repo := NewLoginAttemptRepo(gormDB)
+			affected, err := repo.CleanupOldAttempts(schema, tt.retentionDays)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.wantAffected, affected)
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}

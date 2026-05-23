@@ -9,7 +9,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -27,7 +29,10 @@ var (
 	// ErrUserNotFound 账号不存在（仅作为 service 层标记，handler 层会统一映射为密码错误，防止用户枚举）
 	ErrUserNotFound = errors.New("账号或密码错误")
 
-	// ErrAccountLocked 账号已锁定（30 分钟内失败 >= 5 次）
+	// ErrAccountLocked 保留作为向后兼容（非 Login 路径使用，如未来中间件拦截）
+	//
+	// 注意：Login 方法已改用 LockError（携带剩余时间），
+	// 此 sentinel error 仍可用于不需要精确剩余时间的场景
 	ErrAccountLocked = errors.New("账号已锁定，请30分钟后重试")
 
 	// ErrAccountDisabled 账号已被管理员禁用
@@ -45,6 +50,27 @@ var (
 	// ErrWrongOldPassword 原密码错误
 	ErrWrongOldPassword = errors.New("原密码错误")
 )
+
+// LockError 登录锁定错误（含剩余锁定时间信息，供 handler 层提取放入响应 data）
+//
+// 功能描述：实现 error 接口，携带剩余锁定秒数和锁定到期时间 RFC3339 字符串，
+// 使前端的错误提示能够精确显示剩余等待时间
+type LockError struct {
+	RemainingSeconds int    // 剩余锁定秒数
+	LockedUntil      string // 锁定到期时间 RFC3339
+}
+
+// Error 实现 error 接口，返回含剩余分钟数的中文提示
+//
+// 功能描述：将剩余秒数转换为分钟（至少1分钟），生成面向用户的锁定提示
+// @return string 面向用户的错误消息，如"账号已锁定，请25分钟后重试"
+func (e *LockError) Error() string {
+	minutes := e.RemainingSeconds / 60
+	if minutes < 1 {
+		minutes = 1
+	}
+	return fmt.Sprintf("账号已锁定，请%d分钟后重试", minutes)
+}
 
 // enterpriseIDLoginRegex 登录时 enterpriseID 字符白名单
 // 仅允许字母、数字、下划线，防止 SQL 注入
@@ -115,6 +141,8 @@ type AuthService struct {
 	wecomCfg         config.WeComConfig           // 企业微信配置
 	loginAttemptRepo *repository.LoginAttemptRepo // 登录尝试仓储
 	wecomBindingRepo *repository.WecomBindingRepo // 企微绑定仓储
+	cleanupMu        sync.Mutex                   // 清理 goroutine 防抖锁
+	lastCleanup      map[string]time.Time         // schema → 上次清理时间（5 分钟内防抖）
 }
 
 // NewAuthService 创建认证服务实例
@@ -134,6 +162,7 @@ func NewAuthService(db *gorm.DB, jwtSecret string, expireHours int, wecomCfg con
 		wecomCfg:         wecomCfg,
 		loginAttemptRepo: loginAttemptRepo,
 		wecomBindingRepo: wecomBindingRepo,
+		lastCleanup:      make(map[string]time.Time),
 	}
 }
 
@@ -199,15 +228,15 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 		return nil, ErrAccountDisabled
 	}
 
-	// 检查登录锁定（30 分钟内失败 >= 5 次）
-	locked, err := s.isAccountLocked(tx, ctx, req.Account)
+	// 检查登录锁定（locked_until 字段优先，保底查 login_attempt 计数）
+	lockErr, err := s.isAccountLocked(tx, ctx, &user)
 	if err != nil {
 		tx.Rollback()
 		return nil, fmt.Errorf("检查登录锁定状态失败: %w", err)
 	}
-	if locked {
+	if lockErr != nil {
 		tx.Rollback()
-		return nil, ErrAccountLocked
+		return nil, lockErr
 	}
 
 	// bcrypt 验密
@@ -215,25 +244,53 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 		// 回滚主事务（失败记录需要独立提交，不受主事务回滚影响）
 		tx.Rollback()
 
-		// 独立事务：记录失败尝试（立即提交，确保锁定计数生效）
+		// 独立事务：记录失败 + 检查是否需要设置 locked_until
 		recTx := s.db.Begin()
-		recTx.Exec("USE " + schemaName)
+		if recTx.Error != nil {
+			log.Printf("[WARN] 开启独立事务失败: %v", recTx.Error)
+			return nil, ErrWrongPassword
+		}
+		if err := recTx.Exec("USE " + schemaName).Error; err != nil {
+			log.Printf("[WARN] 独立事务 schema 切换失败(%s): %v", schemaName, err)
+			recTx.Rollback()
+			return nil, ErrWrongPassword
+		}
 		s.recordLoginAttempt(recTx, req.Account, false, clientIP)
-		recTx.Commit()
 
-		// 独立事务：检查本次失败是否触发锁定
-		chkTx := s.db.Begin()
-		chkTx.Exec("USE " + schemaName)
-		nowLocked, _ := s.isAccountLocked(chkTx, ctx, req.Account)
-		chkTx.Rollback()
-		if nowLocked {
-			return nil, ErrAccountLocked
+		// 统计失败次数，达到阈值则设置 locked_until
+		since := time.Now().Add(-loginLockWindow)
+		failCount, err := s.loginAttemptRepo.CountRecentFailuresWithTx(recTx, ctx, req.Account, since)
+		if err != nil {
+			log.Printf("[WARN] 统计最近失败次数失败(account=%s): %v", req.Account, err)
+			recTx.Rollback()
+			return nil, ErrWrongPassword
+		}
+		var lockedUntil time.Time
+		if failCount >= loginLockThreshold {
+			lockedUntil = time.Now().Add(loginLockWindow)
+			if err := s.loginAttemptRepo.UpdateLockedUntilWithTx(recTx, req.Account, &lockedUntil); err != nil {
+				// 锁定更新失败不阻断（已满足阈值，commit 优先），仅记录日志
+				log.Printf("[WARN] 更新 locked_until 失败(account=%s): %v", req.Account, err)
+			}
+		}
+		if err := recTx.Commit().Error; err != nil {
+			log.Printf("[WARN] 独立事务提交失败: %v", err)
+		}
+
+		// 检查是否因本次失败触发锁定
+		if failCount >= loginLockThreshold {
+			remaining := int(loginLockWindow.Seconds())
+			return nil, &LockError{
+				RemainingSeconds: remaining,
+				LockedUntil:      lockedUntil.Format(time.RFC3339),
+			}
 		}
 		return nil, ErrWrongPassword
 	}
 
-	// 验密成功：记录成功尝试（主事务内，随 Commit 一起持久化）
+	// 验密成功：记录成功尝试 + 清除锁定状态（主事务内，随 Commit 一起持久化）
 	s.recordLoginAttempt(tx, req.Account, true, clientIP)
+	tx.Model(&user).Update("locked_until", nil)
 
 	// 查询角色信息（租户 Schema 内的 role 表，用于 JWT 中的 role name 和 level）
 	var role model.Role
@@ -257,6 +314,21 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 
 	if err := tx.Commit().Error; err != nil {
 		return nil, fmt.Errorf("提交事务失败: %w", err)
+	}
+
+	// 异步清理旧的登录尝试记录（不阻塞响应），5 分钟内同 schema 只清理一次
+	schema := "tenant_" + req.EnterpriseID
+	s.cleanupMu.Lock()
+	lastClean, exists := s.lastCleanup[schema]
+	needCleanup := !exists || time.Since(lastClean) > 5*time.Minute
+	if needCleanup {
+		s.lastCleanup[schema] = time.Now()
+	}
+	s.cleanupMu.Unlock()
+	if needCleanup {
+		go func() {
+			_, _ = s.loginAttemptRepo.CleanupOldAttempts(schema, 30)
+		}()
 	}
 
 	return &LoginResponse{
@@ -391,23 +463,59 @@ func (s *AuthService) GetProfile(ctx context.Context, db *gorm.DB, userID string
 
 // ==================== 私有辅助函数 ====================
 
-// isAccountLocked 检查指定账号是否已被登录锁定
+// isAccountLocked 检查指定用户是否已被登录锁定
 //
-// 功能描述：委托 LoginAttemptRepo 统计事务内最近 loginLockWindow 时间窗内失败的登录尝试次数，
-// 达到或超过 loginLockThreshold 时认为账号已锁定
+// 功能描述：优先检查 user 表的 locked_until 字段，若已过期则自动清除；
+// 保底逻辑兼容旧数据（locked_until 为 NULL 但 login_attempt 有足够失败记录时回填）。
 //
 // @param tx *gorm.DB 租户 Schema 事务实例（已执行 USE）
 // @param ctx context.Context 请求上下文
-// @param account string 用户账号
-// @return bool 已锁定返回 true
+// @param user *model.User 用户实体指针（用于检查 locked_until 字段）
+// @return *LockError 已锁定时返回含剩余时间信息的 LockError，否则返回 nil
 // @return error 查询失败时返回错误
-func (s *AuthService) isAccountLocked(tx *gorm.DB, ctx context.Context, account string) (bool, error) {
-	since := time.Now().Add(-loginLockWindow)
-	count, err := s.loginAttemptRepo.CountRecentFailuresWithTx(tx, ctx, account, since)
-	if err != nil {
-		return false, err
+func (s *AuthService) isAccountLocked(tx *gorm.DB, ctx context.Context, user *model.User) (*LockError, error) {
+	now := time.Now()
+	// 1. 优先检查 locked_until 字段
+	if user.LockedUntil != nil {
+		if user.LockedUntil.After(now) {
+			remaining := int(user.LockedUntil.Sub(now).Seconds())
+			return &LockError{
+				RemainingSeconds: remaining,
+				LockedUntil:      user.LockedUntil.Format(time.RFC3339),
+			}, nil
+		}
+		// locked_until 已过期，异步清除（独立于主事务，避免主事务回滚导致清除丢失）
+		go func() {
+			schema := "tenant_" + user.EnterpriseID
+			tmpTx := s.db.Begin()
+			if tmpTx.Error == nil {
+				tmpTx.Exec("USE " + schema)
+				_ = tmpTx.Model(user).Where("account = ?", user.Account).Update("locked_until", nil)
+				tmpTx.Commit()
+			}
+		}()
+		user.LockedUntil = nil
+		return nil, nil
 	}
-	return count >= loginLockThreshold, nil
+	// 保底：查询 login_attempt 计数（兼容旧数据，locked_until 为 NULL 但存在失败记录）
+	// 注意：此处 lockedUntil = now + 30min（而非从最早失败记录时刻起算），
+	// 因为已无法追溯最早失败的确切时间，选择 max(window) 作为安全边界
+	since := now.Add(-loginLockWindow)
+	count, err := s.loginAttemptRepo.CountRecentFailuresWithTx(tx, ctx, user.Account, since)
+	if err != nil {
+		return nil, err
+	}
+	if count >= loginLockThreshold {
+		lockedUntil := now.Add(loginLockWindow)
+		// 回填 locked_until
+		s.loginAttemptRepo.UpdateLockedUntilWithTx(tx, user.Account, &lockedUntil)
+		remaining := int(loginLockWindow.Seconds())
+		return &LockError{
+			RemainingSeconds: remaining,
+			LockedUntil:      lockedUntil.Format(time.RFC3339),
+		}, nil
+	}
+	return nil, nil
 }
 
 // recordLoginAttempt 记录登录尝试（事务内）
