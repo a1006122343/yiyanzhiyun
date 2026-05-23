@@ -518,7 +518,10 @@ describe('Router 模块 — beforeEach 路由守卫', () => {
         'HostedMode',
       ]
 
-      for (const routeName of tenantRoutes) {
+      // 公开错误路由（无 level 限制，tenant 用户也可访问）
+      const publicRoutes = ['Forbidden', 'NotFound', 'ServerError']
+
+      for (const routeName of [...tenantRoutes, ...publicRoutes]) {
         try {
           await router.push({ name: routeName })
           // 验证导航成功停留在目标路由（level 匹配）

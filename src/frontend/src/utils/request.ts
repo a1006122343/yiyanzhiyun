@@ -75,6 +75,16 @@ function handleResponseError(error: AxiosError): any {
           routerMod.default.push('/login')
         })
       })
+      ElMessage.error(message)
+      return Promise.reject(new ApiError(status, message))
+    }
+
+    // 403 特殊处理：重定向到 /403 错误页面，不弹出错误消息（错误页面自带信息）
+    if (status === 403) {
+      import('@/router').then((routerMod) => {
+        routerMod.default.push('/403')
+      })
+      return Promise.reject(new ApiError(status, message))
     }
 
     ElMessage.error(message)

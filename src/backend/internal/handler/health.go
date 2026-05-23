@@ -9,14 +9,16 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"yiyan-backend/internal/model"
 )
 
 // HealthCheck 健康检查
 //
 // @return 200 { status: "ok", service: "yiyan-backend" }
 func HealthCheck(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
+	c.JSON(http.StatusOK, model.NewSuccessResponse(gin.H{
 		"status":  "ok",
 		"service": "yiyan-backend",
-	})
+	}))
 }

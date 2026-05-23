@@ -221,7 +221,7 @@ func TestRegisterRoutes_PublicRoutes(t *testing.T) {
 			method:         "GET",
 			path:           "/api/v1/health",
 			expectedStatus: http.StatusOK,
-			expectedBody:   `"status":"ok"`,
+			expectedBody:   `"成功"`,
 		},
 		{
 			// TC05-2: 账号密码登录 — stub handler 返回 NotImplemented
@@ -534,8 +534,8 @@ func TestRegisterRoutes_PartialRegistration_NilDB(t *testing.T) {
 
 // TestRegisterRoutes_HealthEndpointResponse 健康检查端点完整响应验证
 //
-// 功能描述：黑盒测试，验证 HealthCheck 端点返回完整的 JSON 响应。
-// 覆盖字段：status="ok", service="yiyan-backend"。
+// 功能描述：黑盒测试，验证 HealthCheck 端点返回统一的 JSON 响应格式。
+// 覆盖字段：code=0, message="成功", data.status="ok", data.service="yiyan-backend"。
 // 等价类：有效输入 — 健康端点。
 func TestRegisterRoutes_HealthEndpointResponse(t *testing.T) {
 	r, cleanup := setupRegisteredRouter(t, "test-secret")
@@ -547,6 +547,8 @@ func TestRegisterRoutes_HealthEndpointResponse(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	body := w.Body.String()
+	assert.Contains(t, body, `"code":0`, "健康检查应返回 code=0")
+	assert.Contains(t, body, `"message":"成功"`, "健康检查应返回 message=成功")
 	assert.Contains(t, body, `"status":"ok"`, "健康检查应返回 status=ok")
 	assert.Contains(t, body, `"service":"yiyan-backend"`, "健康检查应返回 service=yiyan-backend")
 }

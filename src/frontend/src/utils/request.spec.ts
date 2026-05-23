@@ -254,11 +254,11 @@ describe('Request 模块 — Axios HTTP 封装', () => {
     })
 
     /**
-     * TC09 HTTP 403提示无权限
-     * 覆盖路径：P1b（HTTP 403）
-     * 等价类：HTTP 403错误
+     * TC09 HTTP 403 重定向到 /403 页，不调用 ElMessage.error
+     * 覆盖路径：P1b（HTTP 403 重定向分支）
+     * 等价类：HTTP 403 错误
      */
-    it('TC09 HTTP 403提示无权限', async () => {
+    it('TC09 HTTP 403重定向到/403页面不弹错误消息', async () => {
       const fn = m.getResponseRejectedFn()
       const error = {
         response: { status: 403 },
@@ -269,7 +269,17 @@ describe('Request 模块 — Axios HTTP 封装', () => {
         code: 403,
         message: '您没有权限执行此操作',
       })
-      expect(m.mockElMessageError).toHaveBeenCalledWith('您没有权限执行此操作')
+
+      // 403 不调用 ElMessage.error（错误页自带信息）
+      expect(m.mockElMessageError).not.toHaveBeenCalled()
+
+      // 验证 router.push('/403') 被调用（动态 import 内部的微任务）
+      await vi.waitFor(
+        () => {
+          expect(m.mockRouterPush).toHaveBeenCalledWith('/403')
+        },
+        { timeout: 2000, interval: 20 },
+      )
     })
 
     /**

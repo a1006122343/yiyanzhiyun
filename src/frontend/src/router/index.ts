@@ -182,6 +182,24 @@ const router = createRouter({
         },
       ],
     },
+    {
+      path: '/403',
+      name: 'Forbidden',
+      component: () => import('@/views/error/ForbiddenPage.vue'),
+      meta: { title: '403 无权限', public: true },
+    },
+    {
+      path: '/404',
+      name: 'NotFound',
+      component: () => import('@/views/error/NotFoundPage.vue'),
+      meta: { title: '404 页面不存在', public: true },
+    },
+    {
+      path: '/500',
+      name: 'ServerError',
+      component: () => import('@/views/error/ServerErrorPage.vue'),
+      meta: { title: '500 服务器错误', public: true },
+    },
   ],
 })
 

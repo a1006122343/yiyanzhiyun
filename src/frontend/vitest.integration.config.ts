@@ -20,6 +20,9 @@ export default defineConfig({
         'src/components/Layout.vue',
         'src/components/Sidebar.vue',
         'src/views/login/LoginPage.vue',
+        'src/views/error/ForbiddenPage.vue',
+        'src/views/error/NotFoundPage.vue',
+        'src/views/error/ServerErrorPage.vue',
       ],
       thresholds: {
         lines: 90,

@@ -156,7 +156,7 @@ func TestError(t *testing.T) {
 // HealthCheck 测试
 // =============================================================================
 
-// TestHealthCheck 验证返回 200 + { status: "ok", service: "yiyan-backend" }
+// TestHealthCheck 验证返回 200 + 统一响应格式 { code:0, message:"成功", data:{status,service} }
 func TestHealthCheck(t *testing.T) {
 	c, w := setupHandlerTest("GET", "/health")
 	HealthCheck(c)
@@ -165,14 +165,25 @@ func TestHealthCheck(t *testing.T) {
 		t.Errorf("HTTP 状态码 = %d, 期望 %d", w.Code, http.StatusOK)
 	}
 
-	var resp map[string]string
+	var resp model.Response
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("JSON 解析失败: %v", err)
 	}
-	if resp["status"] != "ok" {
-		t.Errorf("status = %q, 期望 %q", resp["status"], "ok")
+	if resp.Code != model.SuccessCode {
+		t.Errorf("code = %d, 期望 %d", resp.Code, model.SuccessCode)
 	}
-	if resp["service"] != "yiyan-backend" {
-		t.Errorf("service = %q, 期望 %q", resp["service"], "yiyan-backend")
+	if resp.Message != "成功" {
+		t.Errorf("message = %q, 期望 %q", resp.Message, "成功")
+	}
+
+	data, ok := resp.Data.(map[string]interface{})
+	if !ok {
+		t.Fatalf("data 类型断言失败，实际类型: %T", resp.Data)
+	}
+	if data["status"] != "ok" {
+		t.Errorf("data.status = %q, 期望 %q", data["status"], "ok")
+	}
+	if data["service"] != "yiyan-backend" {
+		t.Errorf("data.service = %q, 期望 %q", data["service"], "yiyan-backend")
 	}
 }
