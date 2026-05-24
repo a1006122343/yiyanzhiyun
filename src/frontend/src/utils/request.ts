@@ -65,7 +65,12 @@ function handleResponseError(error: AxiosError): any {
   // HTTP 级错误处理
   if (error.response) {
     const status = error.response.status
-    const message = HTTP_ERROR_MAP[status] || `请求失败（${status}）`
+    const DEFAULT_MESSAGE = HTTP_ERROR_MAP[status] || `请求失败（${status}）`
+
+    // 从响应体提取业务错误信息（code + message），优先于 HTTP 状态码映射
+    const responseData = error.response.data as ApiResponse | undefined
+    const businessCode = responseData?.code ?? status
+    const businessMessage = responseData?.message || DEFAULT_MESSAGE
 
     // 401 特殊处理：清除登录态 + 跳转登录页（函数内动态导入避免循环依赖）
     if (status === 401) {
@@ -75,8 +80,8 @@ function handleResponseError(error: AxiosError): any {
           routerMod.default.push('/login')
         })
       })
-      ElMessage.error(message)
-      return Promise.reject(new ApiError(status, message))
+      ElMessage.error(businessMessage)
+      return Promise.reject(new ApiError(businessCode, businessMessage, responseData?.data))
     }
 
     // 403 特殊处理：重定向到 /403 错误页面，不弹出错误消息（错误页面自带信息）
@@ -84,11 +89,11 @@ function handleResponseError(error: AxiosError): any {
       import('@/router').then((routerMod) => {
         routerMod.default.push('/403')
       })
-      return Promise.reject(new ApiError(status, message))
+      return Promise.reject(new ApiError(businessCode, businessMessage, responseData?.data))
     }
 
-    ElMessage.error(message)
-    return Promise.reject(new ApiError(status, message))
+    ElMessage.error(businessMessage)
+    return Promise.reject(new ApiError(businessCode, businessMessage, responseData?.data))
   }
 
   // 网络超时

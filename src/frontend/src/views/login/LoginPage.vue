@@ -31,6 +31,7 @@ import { useUserStore } from '@/store/user'
 import { login } from '@/api/auth'
 import type { FormInstance } from 'element-plus'
 import { ApiError } from '@/types/api'
+import { USER_LEVEL } from '@/types/constants'
 import { ElMessage } from 'element-plus'
 
 const router = useRouter()
@@ -76,7 +77,12 @@ async function handleLogin() {
     if (res.needChangePassword) {
       router.push('/change-password')
     } else {
-      router.push('/')
+      // 根据用户 level 分流跳转，避免 platform 用户触发路由守卫 level 不匹配警告
+      if (res.level === USER_LEVEL.PLATFORM) {
+        router.push({ name: 'PlatformDashboard' })
+      } else {
+        router.push('/')
+      }
     }
   } catch (err: unknown) {
     // 拦截器已统一处理错误提示，此处处理 2002 登录锁定特殊情况

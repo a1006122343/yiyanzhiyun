@@ -55,14 +55,52 @@ var (
 //	在校验通过后，使用 fmt.Sprintf 拼接 schema/table 名称是安全的
 var enterpriseIDRegex = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
+// ==================== 自定义类型 ====================
+
+// DateTime 自定义时间类型，JSON 解析接受前端 "YYYY-MM-DD HH:mm:ss" 格式
+//
+// 功能描述：封装 time.Time，实现 json.Unmarshaler 和 json.Marshaler 接口，
+// 使 JSON 反序列化时能解析前端日期选择器的格式 "2006-01-02 15:04:05"，
+// 同时支持 RFC3339 作为 fallback
+type DateTime struct {
+	time.Time
+}
+
+// UnmarshalJSON 实现 json.Unmarshaler，支持 "2006-01-02 15:04:05" 和 RFC3339 两种格式
+func (dt *DateTime) UnmarshalJSON(b []byte) error {
+	s := strings.Trim(string(b), "\"")
+	if s == "" || s == "null" {
+		return nil
+	}
+	// 优先尝试前端日期选择器格式
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", s, time.Local)
+	if err != nil {
+		// fallback RFC3339
+		t, err = time.Parse(time.RFC3339, s)
+		if err != nil {
+			return fmt.Errorf("parsing time %q as \"2006-01-02 15:04:05\" or RFC3339: %w", s, err)
+		}
+	}
+	dt.Time = t
+	return nil
+}
+
+// MarshalJSON 实现 json.Marshaler，输出 "2006-01-02 15:04:05" 格式
+func (dt DateTime) MarshalJSON() ([]byte, error) {
+	if dt.IsZero() {
+		return []byte("null"), nil
+	}
+	return []byte(`"` + dt.Format("2006-01-02 15:04:05") + `"`), nil
+}
+
 // ==================== DTO ====================
 
 // OnboardRequest 企业入驻请求
 type OnboardRequest struct {
-	Name      string     `json:"name"`                // 企业名称（最长200字符）
-	TaxID     string     `json:"taxId"`               // 统一社会信用代码（最长50字符）
-	Industry  string     `json:"industry"`            // 行业分类（最长50字符）
-	ExpiredAt *time.Time `json:"expiredAt,omitempty"` // 到期时间（可选）
+	Name      string    `json:"name"`                // 企业名称（最长200字符）
+	TaxID     string    `json:"taxId"`               // 统一社会信用代码（最长50字符）
+	Industry  string    `json:"industry"`            // 行业分类（最长50字符）
+	ExpiredAt *DateTime `json:"expiredAt,omitempty"` // 到期时间（可选）
 }
 
 // OnboardResponse 企业入驻响应
@@ -198,13 +236,18 @@ func (s *PlatformService) OnboardEnterprise(ctx context.Context, req OnboardRequ
 		}
 
 		// C2: INSERT 企业记录
+		var expiredAtPtr *time.Time
+		if req.ExpiredAt != nil {
+			t := req.ExpiredAt.Time
+			expiredAtPtr = &t
+		}
 		ent := &model.Enterprise{
 			EnterpriseID: enterpriseID,
 			Name:         req.Name,
 			TaxID:        req.TaxID,
 			Industry:     req.Industry,
 			Status:       "active",
-			ExpiredAt:    req.ExpiredAt,
+			ExpiredAt:    expiredAtPtr,
 		}
 		if err := entRepo.Create(ent); err != nil {
 			// 捕获 MySQL 1062 Duplicate entry 错误（并发安全性兜底）
@@ -448,7 +491,7 @@ func (s *PlatformService) GetPlatformMonitor(ctx context.Context) (*PlatformMoni
 
 	// 查询企业统计（平台 Schema）
 	var totalEnt, activeEnt int64
-	sqlEnterprise := "SELECT COUNT(*) as total, COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) as active FROM enterprise"
+	sqlEnterprise := "SELECT COUNT(*) as total, COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) as active FROM yiyanzhiyun.enterprise"
 	if err := s.db.Raw(sqlEnterprise).Row().Scan(&totalEnt, &activeEnt); err != nil {
 		return nil, fmt.Errorf("查询企业统计失败: %w", err)
 	}

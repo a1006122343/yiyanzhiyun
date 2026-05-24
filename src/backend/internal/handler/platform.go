@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -82,6 +83,11 @@ func CreateEnterprise(svc *service.PlatformService) gin.HandlerFunc {
 		}
 		if len([]rune(req.Industry)) > 50 {
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "行业分类最长50字符")
+			return
+		}
+		// 到期时间校验：不能早于当前时间
+		if req.ExpiredAt != nil && req.ExpiredAt.Before(time.Now()) {
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "到期时间不能早于当前时间")
 			return
 		}
 		userID, _ := c.Get("user_id")

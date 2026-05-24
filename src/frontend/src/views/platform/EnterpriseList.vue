@@ -120,6 +120,7 @@
             placeholder="选择到期时间（可选）"
             style="width: 100%"
             value-format="YYYY-MM-DD HH:mm:ss"
+            :disabled-date="disabledExpiredDate"
           />
         </el-form-item>
       </el-form>
@@ -198,6 +199,37 @@ const onboardRules: FormRules = {
   name: [{ required: true, message: '请输入企业名称', trigger: 'blur' }],
   taxId: [{ required: true, message: '请输入税号', trigger: 'blur' }],
   industry: [{ required: true, message: '请输入行业', trigger: 'blur' }],
+  expiredAt: [
+    {
+      /**
+       * 自定义校验到期时间
+       *
+       * 补充 disabled-date 无法阻止的"今天已过时刻"场景，
+       * 如当前 15:00 时用户选择今天 10:00，前端直接拦掉避免后端回 400
+       */
+      validator: (_rule, value, callback) => {
+        if (value && new Date(value).getTime() < Date.now()) {
+          callback(new Error('到期时间不能早于当前时间'))
+        } else {
+          callback()
+        }
+      },
+      trigger: 'change',
+    },
+  ],
+}
+
+/**
+ * 禁止选择过去日期的到期时间
+ *
+ * 与当天零点比较，确保今天及之后的日期可选，避免凌晨边界窗口 bug
+ * @param time - DatePicker 渲染的日期对象
+ * @returns true 表示禁用该日期
+ */
+function disabledExpiredDate(time: Date): boolean {
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  return time.getTime() < today.getTime()
 }
 
 // ========== 辅助函数 ==========
