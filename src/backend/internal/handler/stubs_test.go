@@ -234,16 +234,20 @@ func TestStub_ListIntangibleAssets(t *testing.T) {
 // project.go 桩函数
 // =============================================================================
 
-func TestStub_CreateProject(t *testing.T)   { callStubAndAssert(t, "CreateProject", CreateProject) }
-func TestStub_ListProjects(t *testing.T)    { callStubAndAssert(t, "ListProjects", ListProjects) }
-func TestStub_GetProject(t *testing.T)      { callStubAndAssert(t, "GetProject", GetProject) }
-func TestStub_UpdateProject(t *testing.T)   { callStubAndAssert(t, "UpdateProject", UpdateProject) }
-func TestStub_ApproveProject(t *testing.T)  { callStubAndAssert(t, "ApproveProject", ApproveProject) }
-func TestStub_SuspendProject(t *testing.T)  { callStubAndAssert(t, "SuspendProject", SuspendProject) }
-func TestStub_ResumeProject(t *testing.T)   { callStubAndAssert(t, "ResumeProject", ResumeProject) }
-func TestStub_CompleteProject(t *testing.T) { callStubAndAssert(t, "CompleteProject", CompleteProject) }
-func TestStub_AcceptProject(t *testing.T)   { callStubAndAssert(t, "AcceptProject", AcceptProject) }
-func TestStub_ChangeProject(t *testing.T)   { callStubAndAssert(t, "ChangeProject", ChangeProject) }
+// W5-1: CreateProject / ListProjects / GetProject / UpdateProject 已从桩函数重构为闭包注入模式，
+// 需要 ProjectService 实例 + DB 事务，不再作为桩函数测试。完整测试见 project_integration_test.go。
+func TestStub_ApproveProject(t *testing.T) {
+	callStubAndAssert(t, "ApproveProject", ApproveProject(nil))
+}
+func TestStub_SuspendProject(t *testing.T) {
+	callStubAndAssert(t, "SuspendProject", SuspendProject(nil))
+}
+func TestStub_ResumeProject(t *testing.T) { callStubAndAssert(t, "ResumeProject", ResumeProject(nil)) }
+func TestStub_CompleteProject(t *testing.T) {
+	callStubAndAssert(t, "CompleteProject", CompleteProject(nil))
+}
+func TestStub_AcceptProject(t *testing.T) { callStubAndAssert(t, "AcceptProject", AcceptProject(nil)) }
+func TestStub_ChangeProject(t *testing.T) { callStubAndAssert(t, "ChangeProject", ChangeProject(nil)) }
 func TestStub_UploadAttachment(t *testing.T) {
-	callStubAndAssert(t, "UploadAttachment", UploadAttachment)
+	callStubAndAssert(t, "UploadAttachment", UploadAttachment(nil))
 }

@@ -386,8 +386,8 @@ func TestRegisterRoutes_RouteGroups(t *testing.T) {
 		sampleRoutes := []string{
 			"POST /api/v1/projects",
 			"GET /api/v1/projects",
-			"GET /api/v1/projects/:code",
-			"PUT /api/v1/projects/:code",
+			"GET /api/v1/projects/:project_id",
+			"PUT /api/v1/projects/:project_id",
 		}
 		for _, r := range sampleRoutes {
 			assert.True(t, routeMap[r], "项目路由应存在: %s", r)
@@ -669,8 +669,8 @@ func TestRegisterRoutes_HTTPMethods(t *testing.T) {
 // 功能描述：遍历全部已注册路由，对不含路径参数的路由发送请求，
 // 验证返回 200 OK（NotImplemented 的约定状态码）。
 // 黑盒等价类：所有合法路由返回统一占位响应。
-// 注意：含 :param 的路由（如 /projects/:code）需要真实路径参数才能匹配，
-// GET /projects/:code 不带参数时 Gin 会返回 301（尾斜杠重定向）或 200（仅匹配静态段），
+// 注意：含 :param 的路由（如 /projects/:project_id）需要真实路径参数才能匹配，
+// GET /projects/:project_id 不带参数时 Gin 会返回 301（尾斜杠重定向）或 200（仅匹配静态段），
 // 此处仅测试不含路径参数的路由。
 func TestRegisterRoutes_AllRoutesReturnNotImplemented(t *testing.T) {
 	engine, cleanup := setupRegisteredRouter(t, "test-secret")

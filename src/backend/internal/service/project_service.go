@@ -1,0 +1,548 @@
+// 项目管理服务层
+//
+// 功能描述：封装项目创建、列表查询、详情查询、编辑更新的业务逻辑。
+// 遵循 UserService 模式 — 结构体不持有 DB 字段，每个方法接收 tx *gorm.DB 参数，
+// 在方法内部通过 tx 创建临时 Repository 实例操作数据。
+//
+// 作者：易研智云团队
+// 使用场景：handler/project.go 中所有项目端点的业务逻辑实现
+package service
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"gorm.io/gorm"
+
+	"yiyan-backend/internal/model"
+	"yiyan-backend/internal/repository"
+)
+
+// ==================== Sentinel Errors ====================
+
+var (
+	// ErrProjectCodeDuplicate 项目编号已存在（创建时 project_code 重复）
+	ErrProjectCodeDuplicate = errors.New("项目编号已存在")
+
+	// ErrProjectNotFound 项目不存在
+	ErrProjectNotFound = errors.New("项目不存在")
+
+	// ErrInvalidDates 日期校验失败（格式错误或开始日期晚于结束日期）
+	ErrInvalidDates = errors.New("开始日期不能晚于结束日期")
+
+	// ErrNoBudgetItems 预算明细为空或金额全为 0
+	ErrNoBudgetItems = errors.New("至少需要一项预算金额大于0的预算明细")
+
+	// ErrProjectNotActive 项目非进行中状态，不允许编辑
+	ErrProjectNotActive = errors.New("仅进行中状态的项目可编辑")
+
+	// ErrInvalidProjectType 无效的项目类型
+	ErrInvalidProjectType = errors.New("无效的项目类型")
+
+	// ErrInvalidBudgetCategory 无效的预算类别
+	ErrInvalidBudgetCategory = errors.New("无效的预算类别")
+)
+
+// ==================== DTO ====================
+
+// BudgetItemRequest 预算明细请求
+type BudgetItemRequest struct {
+	Category         string  `json:"category"`         // 预算类别代码（必填，必须在 BudgetCategoryNames 中）
+	Amount           float64 `json:"amount"`           // 预算金额
+	CalculationBasis string  `json:"calculationBasis"` // 测算依据
+}
+
+// CreateProjectRequest 创建项目请求
+type CreateProjectRequest struct {
+	ProjectCode string              `json:"projectCode"` // 项目编号（必填，需唯一）
+	Name        string              `json:"name"`        // 项目名称（必填）
+	Type        string              `json:"type"`        // 项目类型（必填，合法值见 ValidProjectTypes）
+	StartDate   string              `json:"startDate"`   // 开始日期（必填，格式 2006-01-02）
+	EndDate     string              `json:"endDate"`     // 结束日期（必填，需晚于开始日期）
+	BudgetItems []BudgetItemRequest `json:"budgetItems"` // 预算明细列表（至少一项金额 > 0）
+}
+
+// UpdateProjectRequest 编辑项目请求
+//
+// 功能描述：所有字段均为可选指针，nil 表示不更新。更新预算时整体替换。
+type UpdateProjectRequest struct {
+	Name        *string              `json:"name"`        // 项目名称（可选）
+	Type        *string              `json:"type"`        // 项目类型（可选）
+	StartDate   *string              `json:"startDate"`   // 开始日期（可选）
+	EndDate     *string              `json:"endDate"`     // 结束日期（可选）
+	BudgetItems *[]BudgetItemRequest `json:"budgetItems"` // 预算明细列表（可选，整体替换）
+}
+
+// ProjectListItem 项目列表项
+type ProjectListItem struct {
+	ProjectID   uint64  `json:"projectId"`   // 项目 ID
+	ProjectCode string  `json:"projectCode"` // 项目编号
+	Name        string  `json:"name"`        // 项目名称
+	Type        string  `json:"type"`        // 项目类型
+	BudgetTotal float64 `json:"budgetTotal"` // 预算总额
+	UsedBudget  float64 `json:"usedBudget"`  // 已用预算
+	StartDate   string  `json:"startDate"`   // 开始日期（2006-01-02）
+	EndDate     string  `json:"endDate"`     // 结束日期（2006-01-02）
+	Status      string  `json:"status"`      // 项目状态
+	CreatedAt   string  `json:"createdAt"`   // 创建时间（2006-01-02 15:04:05）
+}
+
+// BudgetItemResponse 预算明细响应
+type BudgetItemResponse struct {
+	ID               uint64  `json:"id"`               // 预算明细 ID
+	Category         string  `json:"category"`         // 预算类别代码
+	CategoryName     string  `json:"categoryName"`     // 预算类别中文名
+	Amount           float64 `json:"amount"`           // 预算金额
+	CalculationBasis string  `json:"calculationBasis"` // 测算依据
+}
+
+// ProjectDetailResponse 项目详情响应
+type ProjectDetailResponse struct {
+	ProjectID   uint64                   `json:"projectId"`   // 项目 ID
+	ProjectCode string                   `json:"projectCode"` // 项目编号
+	Name        string                   `json:"name"`        // 项目名称
+	Type        string                   `json:"type"`        // 项目类型
+	BudgetTotal float64                  `json:"budgetTotal"` // 预算总额
+	UsedBudget  float64                  `json:"usedBudget"`  // 已用预算
+	StartDate   string                   `json:"startDate"`   // 开始日期
+	EndDate     string                   `json:"endDate"`     // 结束日期
+	Status      string                   `json:"status"`      // 项目状态
+	CreatedAt   string                   `json:"createdAt"`   // 创建时间
+	BudgetItems []BudgetItemResponse     `json:"budgetItems"` // 预算明细列表
+	Members     []model.ProjectMember    `json:"members"`     // 项目成员（W6-1 实现）
+	ChangeLogs  []model.ProjectChangeLog `json:"changeLogs"`  // 变更日志（W6-1 实现）
+}
+
+// ==================== ProjectService ====================
+
+// ProjectService 项目管理服务
+//
+// 功能描述：封装项目全生命周期业务逻辑。结构体不持有 DB 字段，
+// 每个方法通过参数 tx *gorm.DB 获取当前事务实例。
+type ProjectService struct{}
+
+// NewProjectService 创建项目管理服务实例
+//
+// @return *ProjectService
+func NewProjectService() *ProjectService {
+	return &ProjectService{}
+}
+
+// ==================== 公开方法 ====================
+
+// CreateProject 创建项目
+//
+// 功能描述：在租户事务中完成校验和操作。必填字段非空由 handler 层保证，
+// service 层专注业务规则校验（类型枚举、日期先后、预算类别与金额、编号唯一性）。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例（来自 TenantMiddleware）
+// @param operatorAccount string 操作者账号（预留 W6-1 变更日志使用）
+// @param req CreateProjectRequest 创建项目请求
+// @return *ProjectDetailResponse 项目详情
+// @return error 校验或插入失败时返回对应 sentinel error
+func (s *ProjectService) CreateProject(ctx context.Context, tx *gorm.DB, operatorAccount string, req CreateProjectRequest) (*ProjectDetailResponse, error) {
+	tx = tx.WithContext(ctx)
+	projectRepo := repository.NewProjectRepo(tx)
+	budgetRepo := repository.NewProjectBudgetRepo(tx)
+
+	// 1. 校验项目类型枚举
+	if !model.ValidProjectTypes[req.Type] {
+		return nil, ErrInvalidProjectType
+	}
+
+	// 2. 解析并校验日期
+	startDate, err := time.Parse("2006-01-02", req.StartDate)
+	if err != nil {
+		slog.Warn("CreateProject-开始日期格式错误", "error", err, "startDate", req.StartDate)
+		return nil, ErrInvalidDates
+	}
+	endDate, err := time.Parse("2006-01-02", req.EndDate)
+	if err != nil {
+		slog.Warn("CreateProject-结束日期格式错误", "error", err, "endDate", req.EndDate)
+		return nil, ErrInvalidDates
+	}
+	if !endDate.After(startDate) {
+		return nil, ErrInvalidDates
+	}
+
+	// 3. 校验预算明细
+	if len(req.BudgetItems) == 0 {
+		return nil, ErrNoBudgetItems
+	}
+	hasPositiveAmount := false
+	for i, item := range req.BudgetItems {
+		if _, ok := model.BudgetCategoryNames[item.Category]; !ok {
+			return nil, ErrInvalidBudgetCategory
+		}
+		if item.Amount < 0 {
+			slog.Warn("CreateProject-预算金额不能为负数", "index", i, "amount", item.Amount)
+			return nil, ErrInvalidBudgetCategory
+		}
+		if item.Amount > 0 {
+			hasPositiveAmount = true
+		}
+	}
+	if !hasPositiveAmount {
+		return nil, ErrNoBudgetItems
+	}
+
+	// 4. 校验项目编号唯一性
+	exists, err := projectRepo.CheckCodeExists(req.ProjectCode)
+	if err != nil {
+		slog.Error("CreateProject-检查项目编号唯一性失败", "error", err, "projectCode", req.ProjectCode)
+		return nil, err
+	}
+	if exists {
+		return nil, ErrProjectCodeDuplicate
+	}
+
+	// 5. 计算预算总额
+	var budgetTotal float64
+	for _, item := range req.BudgetItems {
+		budgetTotal += item.Amount
+	}
+
+	// 6. 插入项目记录
+	project := &model.Project{
+		ProjectCode: req.ProjectCode,
+		Name:        req.Name,
+		Type:        req.Type,
+		BudgetTotal: budgetTotal,
+		UsedBudget:  0,
+		StartDate:   startDate,
+		EndDate:     endDate,
+		Status:      model.ProjectStatusActive,
+	}
+	if err := projectRepo.Create(project); err != nil {
+		// MySQL 1062 并发安全兜底
+		if isMySQLDuplicateError(err) {
+			return nil, ErrProjectCodeDuplicate
+		}
+		slog.Error("CreateProject-插入项目记录失败", "error", err, "projectCode", req.ProjectCode)
+		return nil, err
+	}
+
+	// 7. 批量插入预算明细
+	budgetItems := make([]model.ProjectBudget, 0, len(req.BudgetItems))
+	for _, item := range req.BudgetItems {
+		budgetItems = append(budgetItems, model.ProjectBudget{
+			ProjectID:        project.ProjectID,
+			Category:         item.Category,
+			CategoryName:     model.BudgetCategoryNames[item.Category],
+			Amount:           item.Amount,
+			CalculationBasis: item.CalculationBasis,
+		})
+	}
+	if err := budgetRepo.BatchCreate(budgetItems); err != nil {
+		slog.Error("CreateProject-批量插入预算明细失败", "error", err, "projectId", project.ProjectID)
+		return nil, err
+	}
+
+	return buildDetailResponse(project, budgetItems, nil, nil), nil
+}
+
+// ListProjects 项目列表分页查询
+//
+// 功能描述：委托 repo.ListWithFilter 分页查询，并将 model.Project 转换为 ProjectListItem。
+// page/pageSize 边界保护由 repo 层统一处理，因此 PageResponse 中的 Page/PageSize 使用
+// 原始请求值（与 repo 实际使用值存在差异时由 repo 内部修正）。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例
+// @param page int 页码
+// @param pageSize int 每页数量
+// @param status string 状态筛选
+// @param projectType string 类型筛选
+// @param keyword string 关键字模糊搜索
+// @return *model.PageResponse 分页响应（List=[]ProjectListItem）
+// @return error 查询失败时返回错误
+func (s *ProjectService) ListProjects(ctx context.Context, tx *gorm.DB, page, pageSize int, status, projectType, keyword string) (*model.PageResponse, error) {
+	tx = tx.WithContext(ctx)
+	projectRepo := repository.NewProjectRepo(tx)
+
+	// 归一化分页参数（与 handler 层保持一致）
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	projects, total, err := projectRepo.ListWithFilter(page, pageSize, status, projectType, keyword)
+	if err != nil {
+		slog.Error("ListProjects-查询项目列表失败", "error", err)
+		return nil, err
+	}
+
+	list := make([]ProjectListItem, 0, len(projects))
+	for _, p := range projects {
+		list = append(list, ProjectListItem{
+			ProjectID:   p.ProjectID,
+			ProjectCode: p.ProjectCode,
+			Name:        p.Name,
+			Type:        p.Type,
+			BudgetTotal: p.BudgetTotal,
+			UsedBudget:  p.UsedBudget,
+			StartDate:   p.StartDate.Format("2006-01-02"),
+			EndDate:     p.EndDate.Format("2006-01-02"),
+			Status:      p.Status,
+			CreatedAt:   p.CreatedAt.Format("2006-01-02 15:04:05"),
+		})
+	}
+
+	return &model.PageResponse{
+		List:     list,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}, nil
+}
+
+// GetProject 获取项目详情
+//
+// 功能描述：根据 projectID 查询项目基本信息、预算明细。
+// Members/ChangeLogs 当前返回空切片（W6-1 实现）。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例
+// @param projectID uint64 项目 ID
+// @return *ProjectDetailResponse 项目详情
+// @return error 项目不存在或查询失败时返回错误
+func (s *ProjectService) GetProject(ctx context.Context, tx *gorm.DB, projectID uint64) (*ProjectDetailResponse, error) {
+	tx = tx.WithContext(ctx)
+	projectRepo := repository.NewProjectRepo(tx)
+	budgetRepo := repository.NewProjectBudgetRepo(tx)
+
+	project, err := projectRepo.FindByID(projectID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProjectNotFound
+		}
+		slog.Error("GetProject-查询项目失败", "error", err, "projectId", projectID)
+		return nil, err
+	}
+
+	budgetItems, err := budgetRepo.FindByProjectID(projectID)
+	if err != nil {
+		slog.Error("GetProject-查询预算明细失败", "error", err, "projectId", projectID)
+		return nil, err
+	}
+
+	return buildDetailResponse(project, budgetItems, nil, nil), nil
+}
+
+// UpdateProject 编辑项目
+//
+// 功能描述：仅允许对"进行中"状态的项目进行编辑。
+// 根据请求中非 nil 字段构建 updates map 并调用 repo.Updates 部分更新。
+// 若 BudgetItems 不为 nil，则整体替换预算明细并重算 budget_total。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例
+// @param projectID uint64 项目 ID
+// @param req UpdateProjectRequest 编辑请求（所有字段可选）
+// @return *ProjectDetailResponse 更新后的项目详情
+// @return error 项目不存在、状态不允许或校验失败时返回错误
+func (s *ProjectService) UpdateProject(ctx context.Context, tx *gorm.DB, projectID uint64, req UpdateProjectRequest) (*ProjectDetailResponse, error) {
+	tx = tx.WithContext(ctx)
+	projectRepo := repository.NewProjectRepo(tx)
+	budgetRepo := repository.NewProjectBudgetRepo(tx)
+
+	// 1. 查询项目
+	project, err := projectRepo.FindByID(projectID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProjectNotFound
+		}
+		slog.Error("UpdateProject-查询项目失败", "error", err, "projectId", projectID)
+		return nil, err
+	}
+
+	// 2. 状态校验：仅进行中状态可编辑
+	if project.Status != model.ProjectStatusActive {
+		return nil, ErrProjectNotActive
+	}
+
+	// 3. 构建 updates map
+	updates := make(map[string]interface{})
+
+	if req.Name != nil {
+		updates["name"] = *req.Name
+	}
+	if req.Type != nil {
+		if !model.ValidProjectTypes[*req.Type] {
+			return nil, ErrInvalidProjectType
+		}
+		updates["type"] = *req.Type
+	}
+
+	// 已有日期作为交叉校验基准
+	currentStartDate := project.StartDate
+	currentEndDate := project.EndDate
+
+	if req.StartDate != nil {
+		startDate, err := time.Parse("2006-01-02", *req.StartDate)
+		if err != nil {
+			slog.Warn("UpdateProject-开始日期格式错误", "error", err, "startDate", *req.StartDate)
+			return nil, ErrInvalidDates
+		}
+		// 与结束日期交叉校验（优先使用请求中的结束日期）
+		endDate := currentEndDate
+		if req.EndDate != nil {
+			endDate, err = time.Parse("2006-01-02", *req.EndDate)
+			if err != nil {
+				slog.Warn("UpdateProject-结束日期格式错误", "error", err, "endDate", *req.EndDate)
+				return nil, ErrInvalidDates
+			}
+		}
+		if !endDate.After(startDate) {
+			return nil, ErrInvalidDates
+		}
+		updates["start_date"] = startDate
+		currentStartDate = startDate
+	}
+	if req.EndDate != nil {
+		endDate, err := time.Parse("2006-01-02", *req.EndDate)
+		if err != nil {
+			slog.Warn("UpdateProject-结束日期格式错误", "error", err, "endDate", *req.EndDate)
+			return nil, ErrInvalidDates
+		}
+		if !endDate.After(currentStartDate) {
+			return nil, ErrInvalidDates
+		}
+		updates["end_date"] = endDate
+	}
+
+	// 4. 执行基础字段更新
+	if len(updates) > 0 {
+		if err := projectRepo.Updates(projectID, updates); err != nil {
+			slog.Error("UpdateProject-更新项目字段失败", "error", err, "projectId", projectID)
+			return nil, err
+		}
+	}
+
+	// 5. 更新预算明细（如果请求中包含）
+	if req.BudgetItems != nil {
+		hasPositiveAmount := false
+		for i, item := range *req.BudgetItems {
+			if _, ok := model.BudgetCategoryNames[item.Category]; !ok {
+				return nil, ErrInvalidBudgetCategory
+			}
+			if item.Amount < 0 {
+				slog.Warn("UpdateProject-预算金额不能为负数", "index", i, "amount", item.Amount)
+				return nil, ErrInvalidBudgetCategory
+			}
+			if item.Amount > 0 {
+				hasPositiveAmount = true
+			}
+		}
+		if !hasPositiveAmount {
+			return nil, ErrNoBudgetItems
+		}
+
+		// 先删旧预算再批量插入新预算
+		if err := budgetRepo.DeleteByProjectID(projectID); err != nil {
+			slog.Error("UpdateProject-删除旧预算明细失败", "error", err, "projectId", projectID)
+			return nil, err
+		}
+
+		var budgetTotal float64
+		newItems := make([]model.ProjectBudget, 0, len(*req.BudgetItems))
+		for _, item := range *req.BudgetItems {
+			budgetTotal += item.Amount
+			newItems = append(newItems, model.ProjectBudget{
+				ProjectID:        projectID,
+				Category:         item.Category,
+				CategoryName:     model.BudgetCategoryNames[item.Category],
+				Amount:           item.Amount,
+				CalculationBasis: item.CalculationBasis,
+			})
+		}
+
+		if err := budgetRepo.BatchCreate(newItems); err != nil {
+			slog.Error("UpdateProject-批量插入新预算明细失败", "error", err, "projectId", projectID)
+			return nil, err
+		}
+
+		// 重算预算总额并更新
+		if err := projectRepo.Updates(projectID, map[string]interface{}{
+			"budget_total": budgetTotal,
+		}); err != nil {
+			slog.Error("UpdateProject-更新预算总额失败", "error", err, "projectId", projectID)
+			return nil, err
+		}
+
+		project.BudgetTotal = budgetTotal
+	}
+
+	// 6. 重新查询最新数据并构建响应
+	latestProject, err := projectRepo.FindByID(projectID)
+	if err != nil {
+		slog.Error("UpdateProject-重新查询项目失败", "error", err, "projectId", projectID)
+		return nil, err
+	}
+
+	budgetItems, err := budgetRepo.FindByProjectID(projectID)
+	if err != nil {
+		slog.Error("UpdateProject-查询最新预算明细失败", "error", err, "projectId", projectID)
+		return nil, err
+	}
+
+	return buildDetailResponse(latestProject, budgetItems, nil, nil), nil
+}
+
+// ==================== 私有辅助函数 ====================
+
+// buildDetailResponse 构建项目详情响应
+//
+// 功能描述：将 model.Project 和预算明细列表、成员列表、变更日志列表
+// 组装为 ProjectDetailResponse，供 CreateProject / GetProject / UpdateProject 复用。
+// CategoryName 从 model.BudgetCategoryNames 映射表填充，保证响应中文名始终一致。
+//
+// @param project *model.Project 项目实体
+// @param budgetItems []model.ProjectBudget 预算明细列表
+// @param members []model.ProjectMember 成员列表（nil 时将响应中初始化为空切片）
+// @param changeLogs []model.ProjectChangeLog 变更日志列表（nil 时将响应中初始化为空切片）
+// @return *ProjectDetailResponse 项目详情响应
+func buildDetailResponse(project *model.Project, budgetItems []model.ProjectBudget, members []model.ProjectMember, changeLogs []model.ProjectChangeLog) *ProjectDetailResponse {
+	budgetResponses := make([]BudgetItemResponse, 0, len(budgetItems))
+	for _, item := range budgetItems {
+		budgetResponses = append(budgetResponses, BudgetItemResponse{
+			ID:               item.ID,
+			Category:         item.Category,
+			CategoryName:     model.BudgetCategoryNames[item.Category],
+			Amount:           item.Amount,
+			CalculationBasis: item.CalculationBasis,
+		})
+	}
+
+	// 确保 Members/ChangeLogs 输出空数组而非 null（JSON 序列化时 nil slice → null）
+	if members == nil {
+		members = make([]model.ProjectMember, 0)
+	}
+	if changeLogs == nil {
+		changeLogs = make([]model.ProjectChangeLog, 0)
+	}
+
+	return &ProjectDetailResponse{
+		ProjectID:   project.ProjectID,
+		ProjectCode: project.ProjectCode,
+		Name:        project.Name,
+		Type:        project.Type,
+		BudgetTotal: project.BudgetTotal,
+		UsedBudget:  project.UsedBudget,
+		StartDate:   project.StartDate.Format("2006-01-02"),
+		EndDate:     project.EndDate.Format("2006-01-02"),
+		Status:      project.Status,
+		CreatedAt:   project.CreatedAt.Format("2006-01-02 15:04:05"),
+		BudgetItems: budgetResponses,
+		Members:     members,
+		ChangeLogs:  changeLogs,
+	}
+}

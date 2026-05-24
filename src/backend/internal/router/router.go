@@ -75,6 +75,9 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, expireHours int, wecomCfg c
 		// 初始化用户管理服务
 		userSvc := service.NewUserService(db)
 
+		// 初始化项目管理服务
+		projectSvc := service.NewProjectService()
+
 		// 租户路由 — R1-R9
 		tenant := api.Group("")
 		tenant.Use(middleware.AuthMiddleware(jwtSecret))
@@ -91,17 +94,17 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, expireHours int, wecomCfg c
 			tenant.PUT("/notifications/:id/read", handler.MarkNotificationRead)
 
 			// F1 项目管理
-			tenant.POST("/projects", handler.CreateProject)
-			tenant.GET("/projects", handler.ListProjects)
-			tenant.GET("/projects/:code", handler.GetProject)
-			tenant.PUT("/projects/:code", handler.UpdateProject)
-			tenant.POST("/projects/:code/approve", handler.ApproveProject)
-			tenant.POST("/projects/:code/suspend", handler.SuspendProject)
-			tenant.POST("/projects/:code/resume", handler.ResumeProject)
-			tenant.POST("/projects/:code/complete", handler.CompleteProject)
-			tenant.POST("/projects/:code/accept", handler.AcceptProject)
-			tenant.POST("/projects/:code/change", handler.ChangeProject)
-			tenant.POST("/projects/:code/attachment", handler.UploadAttachment)
+			tenant.POST("/projects", handler.CreateProject(projectSvc))
+			tenant.GET("/projects", handler.ListProjects(projectSvc))
+			tenant.GET("/projects/:project_id", handler.GetProject(projectSvc))
+			tenant.PUT("/projects/:project_id", handler.UpdateProject(projectSvc))
+			tenant.POST("/projects/:project_id/approve", handler.ApproveProject(projectSvc))
+			tenant.PUT("/projects/:project_id/suspend", handler.SuspendProject(projectSvc))
+			tenant.PUT("/projects/:project_id/resume", handler.ResumeProject(projectSvc))
+			tenant.PUT("/projects/:project_id/complete", handler.CompleteProject(projectSvc))
+			tenant.PUT("/projects/:project_id/accept", handler.AcceptProject(projectSvc))
+			tenant.PUT("/projects/:project_id/change", handler.ChangeProject(projectSvc))
+			tenant.POST("/projects/:project_id/attachment", handler.UploadAttachment(projectSvc))
 
 			// F2 工时管理
 			tenant.POST("/timesheets", handler.CreateTimesheet)
