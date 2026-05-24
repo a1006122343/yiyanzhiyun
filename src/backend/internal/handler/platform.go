@@ -9,7 +9,9 @@
 package handler
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"yiyan-backend/internal/logger"
 	"yiyan-backend/internal/model"
 	"yiyan-backend/internal/service"
 )
@@ -55,38 +58,48 @@ func mapServiceError(err error) (int, int) {
 // @return gin.HandlerFunc HTTP 处理器
 func CreateEnterprise(svc *service.PlatformService) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		bodyBytes, _ := io.ReadAll(c.Request.Body)
+		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 		var req service.OnboardRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
+			logger.FromContext(c).Warn("入驻请求参数解析失败", "error", err, "body", string(bodyBytes))
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
 			return
 		}
 		// 参数校验（从 service 层上移到 handler 层，确保返回 400 而非 500）
 		if strings.TrimSpace(req.Name) == "" {
+			logger.FromContext(c).Warn("入驻参数校验失败", "field", "name", "value", req.Name, "reason", "企业名称不能为空")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "企业名称不能为空")
 			return
 		}
 		if len([]rune(req.Name)) > 200 {
+			logger.FromContext(c).Warn("入驻参数校验失败", "field", "name", "value", req.Name, "reason", "企业名称最长200字符")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "企业名称最长200字符")
 			return
 		}
 		if strings.TrimSpace(req.TaxID) == "" {
+			logger.FromContext(c).Warn("入驻参数校验失败", "field", "taxId", "value", req.TaxID, "reason", "企业税号不能为空")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "企业税号不能为空")
 			return
 		}
 		if len([]rune(req.TaxID)) > 50 {
+			logger.FromContext(c).Warn("入驻参数校验失败", "field", "taxId", "value", req.TaxID, "reason", "企业税号最长50字符")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "企业税号最长50字符")
 			return
 		}
 		if strings.TrimSpace(req.Industry) == "" {
+			logger.FromContext(c).Warn("入驻参数校验失败", "field", "industry", "value", req.Industry, "reason", "行业分类不能为空")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "行业分类不能为空")
 			return
 		}
 		if len([]rune(req.Industry)) > 50 {
+			logger.FromContext(c).Warn("入驻参数校验失败", "field", "industry", "value", req.Industry, "reason", "行业分类最长50字符")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "行业分类最长50字符")
 			return
 		}
 		// 到期时间校验：不能早于当前时间
 		if req.ExpiredAt != nil && req.ExpiredAt.Before(time.Now()) {
+			logger.FromContext(c).Warn("入驻参数校验失败", "field", "expiredAt", "value", req.ExpiredAt, "reason", "到期时间不能早于当前时间")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "到期时间不能早于当前时间")
 			return
 		}
@@ -94,6 +107,7 @@ func CreateEnterprise(svc *service.PlatformService) gin.HandlerFunc {
 		operatorID, _ := userID.(string)
 		resp, err := svc.OnboardEnterprise(c.Request.Context(), req, operatorID, c.ClientIP())
 		if err != nil {
+			logger.FromContext(c).Error("企业入驻失败", "error", err, "name", req.Name, "taxId", req.TaxID)
 			httpStatus, code := mapServiceError(err)
 			Error(c, httpStatus, code, err.Error())
 			return
@@ -116,6 +130,7 @@ func ListEnterprises(svc *service.PlatformService) gin.HandlerFunc {
 		keyword := c.Query("keyword")
 		resp, err := svc.ListEnterprises(c.Request.Context(), page, pageSize, status, keyword)
 		if err != nil {
+			logger.FromContext(c).Error("查询企业列表失败", "error", err)
 			httpStatus, code := mapServiceError(err)
 			Error(c, httpStatus, code, err.Error())
 			return
@@ -136,6 +151,11 @@ func GetEnterprise(svc *service.PlatformService) gin.HandlerFunc {
 		id := c.Param("id")
 		resp, err := svc.GetEnterpriseDetail(c.Request.Context(), id)
 		if err != nil {
+			if errors.Is(err, service.ErrEnterpriseNotFound) {
+				logger.FromContext(c).Warn("企业详情查询-企业不存在", "id", id)
+			} else {
+				logger.FromContext(c).Error("查询企业详情失败", "error", err, "id", id)
+			}
 			httpStatus, code := mapServiceError(err)
 			Error(c, httpStatus, code, err.Error())
 			return
@@ -154,19 +174,24 @@ func GetEnterprise(svc *service.PlatformService) gin.HandlerFunc {
 func UpdateEnterpriseStatus(svc *service.PlatformService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
+		bodyBytes, _ := io.ReadAll(c.Request.Body)
+		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 		var req service.UpdateStatusRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
+			logger.FromContext(c).Warn("更新企业状态请求参数解析失败", "error", err, "body", string(bodyBytes))
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
 			return
 		}
 		validStatuses := map[string]bool{"active": true, "suspended": true, "archived": true}
 		if !validStatuses[req.Status] {
+			logger.FromContext(c).Warn("更新企业状态参数校验失败", "value", req.Status, "status", req.Status)
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "状态值无效，只允许 active/suspended/archived")
 			return
 		}
 		userID, _ := c.Get("user_id")
 		operatorID, _ := userID.(string)
 		if err := svc.UpdateEnterpriseStatus(c.Request.Context(), id, req, operatorID, c.ClientIP()); err != nil {
+			logger.FromContext(c).Error("更新企业状态失败", "error", err, "enterpriseId", id, "status", req.Status)
 			httpStatus, code := mapServiceError(err)
 			Error(c, httpStatus, code, err.Error())
 			return
@@ -186,6 +211,7 @@ func PlatformMonitor(svc *service.PlatformService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		resp, err := svc.GetPlatformMonitor(c.Request.Context())
 		if err != nil {
+			logger.FromContext(c).Error("获取平台监控指标失败", "error", err)
 			httpStatus, code := mapServiceError(err)
 			Error(c, httpStatus, code, err.Error())
 			return
@@ -205,11 +231,13 @@ func UpdatePlatformConfig(svc *service.PlatformService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req service.PlatformConfigRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
+			logger.FromContext(c).Warn("更新平台配置请求参数解析失败", "error", err)
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
 			return
 		}
 		resp, err := svc.UpdatePlatformConfig(c.Request.Context(), req)
 		if err != nil {
+			logger.FromContext(c).Error("更新平台配置失败", "error", err)
 			httpStatus, code := mapServiceError(err)
 			Error(c, httpStatus, code, err.Error())
 			return

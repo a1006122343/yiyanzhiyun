@@ -9,13 +9,16 @@
 package handler
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"yiyan-backend/internal/logger"
 	"yiyan-backend/internal/model"
 	"yiyan-backend/internal/service"
 )
@@ -70,17 +73,22 @@ func mapAuthServiceError(err error) (int, int, interface{}) {
 // @return gin.HandlerFunc HTTP 处理器
 func Login(svc *service.AuthService) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		bodyBytes, _ := io.ReadAll(c.Request.Body)
+		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 		var req service.LoginRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
+			logger.FromContext(c).Warn("登录请求参数解析失败", "error", err, "bodyLen", len(bodyBytes))
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
 			return
 		}
 		if req.Account == "" || req.Password == "" || req.EnterpriseID == "" {
+			logger.FromContext(c).Warn("登录参数校验失败", "error", "账号、密码和企业ID不能为空")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "账号、密码和企业ID不能为空")
 			return
 		}
 		resp, err := svc.Login(c.Request.Context(), req, c.ClientIP())
 		if err != nil {
+			logger.FromContext(c).Warn("登录失败", "error", err, "account", req.Account, "enterpriseId", req.EnterpriseID)
 			httpStatus, code, data := mapAuthServiceError(err)
 			if data != nil {
 				ErrorWithData(c, httpStatus, code, err.Error(), data)
@@ -102,17 +110,22 @@ func Login(svc *service.AuthService) gin.HandlerFunc {
 // @return gin.HandlerFunc HTTP 处理器
 func LoginWeCom(svc *service.AuthService) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		bodyBytes, _ := io.ReadAll(c.Request.Body)
+		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 		var req service.WeComLoginRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
+			logger.FromContext(c).Warn("企微登录请求参数解析失败", "error", err, "body", string(bodyBytes))
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
 			return
 		}
 		if req.Code == "" {
+			logger.FromContext(c).Warn("企微登录参数校验失败", "error", "授权码不能为空")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "授权码不能为空")
 			return
 		}
 		resp, err := svc.LoginWeCom(c.Request.Context(), req, c.ClientIP())
 		if err != nil {
+			logger.FromContext(c).Warn("企微登录失败", "error", err)
 			httpStatus, code, data := mapAuthServiceError(err)
 			if data != nil {
 				ErrorWithData(c, httpStatus, code, err.Error(), data)
@@ -138,6 +151,7 @@ func WeComCallback(svc *service.AuthService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		code := c.Query("code")
 		if code == "" {
+			logger.FromContext(c).Warn("企微回调缺少授权码")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "缺少授权码")
 			return
 		}
@@ -149,6 +163,7 @@ func WeComCallback(svc *service.AuthService) gin.HandlerFunc {
 
 		resp, err := svc.LoginWeCom(c.Request.Context(), service.WeComLoginRequest{Code: code}, c.ClientIP())
 		if err != nil {
+			logger.FromContext(c).Warn("企微回调登录失败", "error", err)
 			// 登录失败，重定向到前端登录页并携带错误信息
 			c.Redirect(http.StatusFound, frontendURL+"/login?error="+url.QueryEscape(err.Error()))
 			return
@@ -167,28 +182,35 @@ func WeComCallback(svc *service.AuthService) gin.HandlerFunc {
 // @return gin.HandlerFunc HTTP 处理器
 func ChangePassword(svc *service.AuthService) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		bodyBytes, _ := io.ReadAll(c.Request.Body)
+		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 		var req service.ChangePasswordRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
+			logger.FromContext(c).Warn("修改密码请求参数解析失败", "error", err, "bodyLen", len(bodyBytes))
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
 			return
 		}
 		if req.NewPassword == "" {
+			logger.FromContext(c).Warn("修改密码参数校验失败", "error", "新密码不能为空")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "新密码不能为空")
 			return
 		}
 		userID, exists := c.Get("user_id")
 		if !exists {
+			logger.FromContext(c).Error("修改密码缺少用户身份信息")
 			Error(c, http.StatusInternalServerError, model.ErrCodeInternalServer, "缺少用户身份信息")
 			return
 		}
 		uid, ok := userID.(string)
 		if !ok {
+			logger.FromContext(c).Error("修改密码用户身份类型无效")
 			Error(c, http.StatusInternalServerError, model.ErrCodeInternalServer, "用户身份类型无效")
 			return
 		}
 		db := c.MustGet("db").(*gorm.DB)
 
 		if err := svc.ChangePassword(c.Request.Context(), db, uid, req); err != nil {
+			logger.FromContext(c).Warn("修改密码失败", "error", err, "bodyLen", len(bodyBytes))
 			httpStatus, code, data := mapAuthServiceError(err)
 			if data != nil {
 				ErrorWithData(c, httpStatus, code, err.Error(), data)
@@ -212,11 +234,13 @@ func GetProfile(svc *service.AuthService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userID, exists := c.Get("user_id")
 		if !exists {
+			logger.FromContext(c).Error("获取个人信息缺少用户身份信息")
 			Error(c, http.StatusInternalServerError, model.ErrCodeInternalServer, "缺少用户身份信息")
 			return
 		}
 		uid, ok := userID.(string)
 		if !ok {
+			logger.FromContext(c).Error("获取个人信息用户身份类型无效")
 			Error(c, http.StatusInternalServerError, model.ErrCodeInternalServer, "用户身份类型无效")
 			return
 		}
@@ -224,6 +248,7 @@ func GetProfile(svc *service.AuthService) gin.HandlerFunc {
 
 		resp, err := svc.GetProfile(c.Request.Context(), db, uid)
 		if err != nil {
+			logger.FromContext(c).Warn("获取个人信息失败", "error", err)
 			httpStatus, code, data := mapAuthServiceError(err)
 			if data != nil {
 				ErrorWithData(c, httpStatus, code, err.Error(), data)

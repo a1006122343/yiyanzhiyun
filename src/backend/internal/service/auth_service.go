@@ -9,7 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"regexp"
 	"sync"
 	"time"
@@ -186,6 +186,7 @@ func NewAuthService(db *gorm.DB, jwtSecret string, expireHours int, wecomCfg con
 func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP string) (*LoginResponse, error) {
 	// 校验 enterpriseID 字符白名单，防止 SQL 注入
 	if !enterpriseIDLoginRegex.MatchString(req.EnterpriseID) {
+		slog.Warn("Login-enterpriseID校验失败", "enterpriseId", req.EnterpriseID)
 		return nil, ErrUserNotFound
 	}
 
@@ -194,12 +195,14 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 	// 开启事务，后续所有操作在同一连接上执行
 	tx := s.db.Begin()
 	if tx.Error != nil {
+		slog.Error("Login-开启事务失败", "error", tx.Error, "enterpriseId", req.EnterpriseID)
 		return nil, fmt.Errorf("开启事务失败: %w", tx.Error)
 	}
 	tx = tx.WithContext(ctx) // 关联 HTTP 上下文，客户端断开时自动中止 DB 操作
 
 	// 事务内 USE 切换 Schema
 	if err := tx.Exec("USE " + schemaName).Error; err != nil {
+		slog.Error("Login-Schema切换失败", "error", err, "schema", schemaName)
 		tx.Rollback()
 		return nil, fmt.Errorf("schema 切换失败: %w", err)
 	}
@@ -209,6 +212,7 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 	err := tx.Where("account = ?", req.Account).First(&user).Error
 	userNotFound := errors.Is(err, gorm.ErrRecordNotFound)
 	if err != nil && !userNotFound {
+		slog.Error("Login-查询用户失败", "error", err, "account", req.Account)
 		tx.Rollback()
 		return nil, fmt.Errorf("查询用户失败: %w", err)
 	}
@@ -221,12 +225,14 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 	bcryptErr := bcrypt.CompareHashAndPassword([]byte(hashToCompare), []byte(req.Password))
 
 	if userNotFound {
+		slog.Warn("Login-用户不存在", "account", req.Account, "enterpriseId", req.EnterpriseID)
 		tx.Rollback()
 		return nil, ErrUserNotFound
 	}
 
 	// 检查账号是否被禁用
 	if user.IsDisabled {
+		slog.Warn("Login-账号已被禁用", "account", req.Account)
 		tx.Rollback()
 		return nil, ErrAccountDisabled
 	}
@@ -234,6 +240,7 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 	// 检查登录锁定（locked_until 字段优先，保底查 login_attempt 计数）
 	lockErr, err := s.isAccountLocked(tx, ctx, &user)
 	if err != nil {
+		slog.Error("Login-检查登录锁定状态失败", "error", err, "account", req.Account)
 		tx.Rollback()
 		return nil, fmt.Errorf("检查登录锁定状态失败: %w", err)
 	}
@@ -245,16 +252,17 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 	// bcrypt 验密
 	if bcryptErr != nil {
 		// 回滚主事务（失败记录需要独立提交，不受主事务回滚影响）
+		slog.Warn("Login-密码错误", "account", req.Account)
 		tx.Rollback()
 
 		// 独立事务：记录失败 + 检查是否需要设置 locked_until
 		recTx := s.db.Begin()
 		if recTx.Error != nil {
-			log.Printf("[WARN] 开启独立事务失败: %v", recTx.Error)
+			slog.Warn("Login-开启独立事务失败", "error", recTx.Error)
 			return nil, ErrWrongPassword
 		}
 		if err := recTx.Exec("USE " + schemaName).Error; err != nil {
-			log.Printf("[WARN] 独立事务 schema 切换失败(%s): %v", schemaName, err)
+			slog.Warn("Login-独立事务Schema切换失败", "error", err, "schema", schemaName)
 			recTx.Rollback()
 			return nil, ErrWrongPassword
 		}
@@ -264,7 +272,7 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 		since := time.Now().Add(-loginLockWindow)
 		failCount, err := s.loginAttemptRepo.CountRecentFailuresWithTx(recTx, ctx, req.Account, since)
 		if err != nil {
-			log.Printf("[WARN] 统计最近失败次数失败(account=%s): %v", req.Account, err)
+			slog.Warn("Login-统计最近失败次数失败", "error", err, "account", req.Account)
 			recTx.Rollback()
 			return nil, ErrWrongPassword
 		}
@@ -273,16 +281,17 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 			lockedUntil = time.Now().Add(loginLockWindow)
 			if err := s.loginAttemptRepo.UpdateLockedUntilWithTx(recTx, req.Account, &lockedUntil); err != nil {
 				// 锁定更新失败不阻断（已满足阈值，commit 优先），仅记录日志
-				log.Printf("[WARN] 更新 locked_until 失败(account=%s): %v", req.Account, err)
+				slog.Warn("Login-更新locked_until失败", "error", err, "account", req.Account)
 			}
 		}
 		if err := recTx.Commit().Error; err != nil {
-			log.Printf("[WARN] 独立事务提交失败: %v", err)
+			slog.Warn("Login-独立事务提交失败", "error", err)
 		}
 
 		// 检查是否因本次失败触发锁定
 		if failCount >= loginLockThreshold {
 			remaining := int(loginLockWindow.Seconds())
+			slog.Warn("Login-登录触发锁定", "account", req.Account)
 			return nil, &LockError{
 				RemainingSeconds: remaining,
 				LockedUntil:      lockedUntil.Format(time.RFC3339),
@@ -298,6 +307,7 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 	// 查询角色信息（租户 Schema 内的 role 表，用于 JWT 中的 role name 和 level）
 	var role model.Role
 	if err := tx.Where("role_id = ?", user.RoleID).First(&role).Error; err != nil {
+		slog.Error("Login-查询角色信息失败", "error", err, "roleId", user.RoleID)
 		tx.Rollback()
 		return nil, fmt.Errorf("查询角色信息失败: %w", err)
 	}
@@ -311,11 +321,13 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 	}
 	token, err := middleware.GenerateToken(s.jwtSecret, claims, s.expireHours)
 	if err != nil {
+		slog.Error("Login-签发Token失败", "error", err)
 		tx.Rollback()
 		return nil, fmt.Errorf("签发Token失败: %w", err)
 	}
 
 	if err := tx.Commit().Error; err != nil {
+		slog.Error("Login-提交事务失败", "error", err, "enterpriseId", req.EnterpriseID)
 		return nil, fmt.Errorf("提交事务失败: %w", err)
 	}
 
@@ -391,6 +403,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, db *gorm.DB, userID st
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrUserNotFound
 		}
+		slog.Error("ChangePassword-查询用户失败", "error", err, "userId", userID)
 		return fmt.Errorf("查询用户失败: %w", err)
 	}
 
@@ -420,6 +433,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, db *gorm.DB, userID st
 	// bcrypt 哈希新密码
 	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
 	if err != nil {
+		slog.Error("ChangePassword-密码哈希生成失败", "error", err)
 		return fmt.Errorf("密码哈希生成失败: %w", err)
 	}
 
@@ -428,6 +442,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, db *gorm.DB, userID st
 		"password_hash":  string(newHash),
 		"is_first_login": false,
 	}).Error; err != nil {
+		slog.Error("ChangePassword-更新密码失败", "error", err, "userId", userID)
 		return fmt.Errorf("更新密码失败: %w", err)
 	}
 
@@ -451,12 +466,14 @@ func (s *AuthService) GetProfile(ctx context.Context, db *gorm.DB, userID string
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrUserNotFound
 		}
+		slog.Error("GetProfile-查询用户失败", "error", err, "userId", userID)
 		return nil, fmt.Errorf("查询用户失败: %w", err)
 	}
 
 	// 查询角色信息
 	var role model.Role
 	if err := db.Where("role_id = ?", user.RoleID).First(&role).Error; err != nil {
+		slog.Error("GetProfile-查询角色信息失败", "error", err, "roleId", user.RoleID)
 		return nil, fmt.Errorf("查询角色信息失败: %w", err)
 	}
 

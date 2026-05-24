@@ -8,6 +8,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -128,6 +129,7 @@ func (s *UserService) CreateUser(ctx context.Context, tx *gorm.DB, req CreateUse
 		return nil, ErrAccountExists
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		slog.Error("CreateUser-查询账号唯一性失败", "error", err, "account", req.Account)
 		return nil, err
 	}
 
@@ -137,6 +139,7 @@ func (s *UserService) CreateUser(ctx context.Context, tx *gorm.DB, req CreateUse
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrRoleNotFound
 		}
+		slog.Error("CreateUser-查询角色失败", "error", err, "roleId", req.RoleID)
 		return nil, err
 	}
 	if role.Level == "platform" {
@@ -152,6 +155,7 @@ func (s *UserService) CreateUser(ctx context.Context, tx *gorm.DB, req CreateUse
 	} else {
 		generated, err := generatePassword(16)
 		if err != nil {
+			slog.Error("CreateUser-生成随机密码失败", "error", err)
 			return nil, err
 		}
 		plainPassword = generated
@@ -160,6 +164,7 @@ func (s *UserService) CreateUser(ctx context.Context, tx *gorm.DB, req CreateUse
 	// 4. bcrypt 哈希密码
 	hash, err := bcrypt.GenerateFromPassword([]byte(plainPassword), bcrypt.DefaultCost)
 	if err != nil {
+		slog.Error("CreateUser-密码哈希生成失败", "error", err)
 		return nil, err
 	}
 
@@ -175,6 +180,7 @@ func (s *UserService) CreateUser(ctx context.Context, tx *gorm.DB, req CreateUse
 		IsDisabled:   false,
 	}
 	if err := tx.Create(&user).Error; err != nil {
+		slog.Error("CreateUser-插入用户记录失败", "error", err, "account", req.Account)
 		return nil, err
 	}
 
@@ -217,6 +223,7 @@ func (s *UserService) ListUsers(ctx context.Context, tx *gorm.DB, query UserList
 	// 计数
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
+		slog.Error("ListUsers-统计用户总数失败", "error", err)
 		return nil, err
 	}
 
@@ -224,6 +231,7 @@ func (s *UserService) ListUsers(ctx context.Context, tx *gorm.DB, query UserList
 	var users []model.User
 	offset := (query.Page - 1) * query.PageSize
 	if err := db.Offset(offset).Limit(query.PageSize).Order("created_at DESC").Find(&users).Error; err != nil {
+		slog.Error("ListUsers-分页查询用户失败", "error", err)
 		return nil, err
 	}
 
@@ -271,6 +279,7 @@ func (s *UserService) UpdateUser(ctx context.Context, tx *gorm.DB, targetAccount
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrUserNotFound
 		}
+		slog.Error("UpdateUser-查询用户失败", "error", err, "account", targetAccount)
 		return err
 	}
 
@@ -290,6 +299,7 @@ func (s *UserService) UpdateUser(ctx context.Context, tx *gorm.DB, targetAccount
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrRoleNotFound
 			}
+			slog.Error("UpdateUser-查询角色失败", "error", err, "roleId", *req.RoleID)
 			return err
 		}
 		if role.Level == "platform" {
@@ -303,7 +313,11 @@ func (s *UserService) UpdateUser(ctx context.Context, tx *gorm.DB, targetAccount
 		return nil
 	}
 
-	return tx.Model(&user).Updates(updates).Error
+	if err := tx.Model(&user).Updates(updates).Error; err != nil {
+		slog.Error("UpdateUser-更新用户信息失败", "error", err, "account", targetAccount)
+		return err
+	}
+	return nil
 }
 
 // DisableUser 禁用/启用用户
@@ -325,6 +339,7 @@ func (s *UserService) DisableUser(ctx context.Context, tx *gorm.DB, targetAccoun
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrUserNotFound
 		}
+		slog.Error("DisableUser-查询用户失败", "error", err, "account", targetAccount)
 		return err
 	}
 
@@ -338,7 +353,11 @@ func (s *UserService) DisableUser(ctx context.Context, tx *gorm.DB, targetAccoun
 		return ErrCannotDisableR5Admin
 	}
 
-	return tx.Model(&user).Update("is_disabled", *req.IsDisabled).Error
+	if err := tx.Model(&user).Update("is_disabled", *req.IsDisabled).Error; err != nil {
+		slog.Error("DisableUser-更新用户禁用状态失败", "error", err, "account", targetAccount)
+		return err
+	}
+	return nil
 }
 
 // 注意：generatePassword 定义于 platform_service.go，validatePasswordStrength 定义于 auth_service.go

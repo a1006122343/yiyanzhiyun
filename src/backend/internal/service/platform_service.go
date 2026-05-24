@@ -196,6 +196,7 @@ func (s *PlatformService) OnboardEnterprise(ctx context.Context, req OnboardRequ
 	// 生成管理员随机密码
 	password, err := generatePassword(16)
 	if err != nil {
+		slog.Error("企业入驻-生成管理员密码失败", "error", err)
 		return nil, fmt.Errorf("生成管理员密码失败: %w", err)
 	}
 	schemaName := "tenant_" + enterpriseID
@@ -203,12 +204,14 @@ func (s *PlatformService) OnboardEnterprise(ctx context.Context, req OnboardRequ
 	// Step A（事务前）: CREATE DATABASE（MySQL DDL 会隐式提交事务，必须放在事务外）
 	createDBSQL := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", schemaName)
 	if err := s.db.Exec(createDBSQL).Error; err != nil {
+		slog.Error("企业入驻-Schema创建失败", "error", err, "schema", schemaName)
 		return nil, ErrSchemaCreationFailed
 	}
 
 	// Step B（事务前）: 克隆 DDL — 从 information_schema 获取 tenant_template 所有表
 	var tables []string
 	if err := s.db.Raw("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'tenant_template'").Scan(&tables).Error; err != nil {
+		slog.Error("企业入驻-获取模板表列表失败", "error", err)
 		// 补偿清理已创建的 Schema（忽略清理错误，由运维定期清理）
 		s.db.Exec("DROP DATABASE IF EXISTS `" + schemaName + "`")
 		return nil, fmt.Errorf("获取模板表列表失败: %w", err)
@@ -216,6 +219,7 @@ func (s *PlatformService) OnboardEnterprise(ctx context.Context, req OnboardRequ
 	for _, table := range tables {
 		createTableSQL := fmt.Sprintf("CREATE TABLE `%s`.`%s` LIKE `tenant_template`.`%s`", schemaName, table, table)
 		if err := s.db.Exec(createTableSQL).Error; err != nil {
+			slog.Error("企业入驻-克隆表失败", "error", err, "table", table, "schema", schemaName)
 			// 补偿清理
 			s.db.Exec("DROP DATABASE IF EXISTS `" + schemaName + "`")
 			return nil, fmt.Errorf("克隆表 %s 失败: %w", table, err)
@@ -229,6 +233,7 @@ func (s *PlatformService) OnboardEnterprise(ctx context.Context, req OnboardRequ
 		// C1: 检查 tax_id 唯一性
 		exists, err := entRepo.ExistsByTaxID(req.TaxID)
 		if err != nil {
+			slog.Error("企业入驻-检查税号唯一性失败", "error", err, "taxId", req.TaxID)
 			return fmt.Errorf("检查税号唯一性失败: %w", err)
 		}
 		if exists {
@@ -254,28 +259,33 @@ func (s *PlatformService) OnboardEnterprise(ctx context.Context, req OnboardRequ
 			if isMySQLDuplicateError(err) {
 				return ErrTaxIDDuplicate
 			}
+			slog.Error("企业入驻-创建企业记录失败", "error", err, "enterpriseId", enterpriseID)
 			return fmt.Errorf("创建企业记录失败: %w", err)
 		}
 
 		// C3: 复制角色（DML 语句，事务内可回滚）
 		copyRoleSQL := fmt.Sprintf("INSERT INTO `%s`.role SELECT * FROM tenant_template.role", schemaName)
 		if err := tx.Exec(copyRoleSQL).Error; err != nil {
+			slog.Error("企业入驻-复制角色失败", "error", err, "schema", schemaName)
 			return fmt.Errorf("复制角色失败: %w", err)
 		}
 
 		// C4: 复制 Casbin 策略
 		copyCasbinSQL := fmt.Sprintf("INSERT INTO `%s`.casbin_rule SELECT * FROM tenant_template.casbin_rule", schemaName)
 		if err := tx.Exec(copyCasbinSQL).Error; err != nil {
+			slog.Error("企业入驻-复制Casbin策略失败", "error", err, "schema", schemaName)
 			return fmt.Errorf("复制Casbin策略失败: %w", err)
 		}
 
 		// C5: 创建 R5 管理员（role_id=5）
 		hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 		if err != nil {
+			slog.Error("企业入驻-管理员密码哈希生成失败", "error", err)
 			return fmt.Errorf("密码哈希生成失败: %w", err)
 		}
 		insertAdminSQL := fmt.Sprintf("INSERT INTO `%s`.user (account, password_hash, name, enterprise_id, role_id, is_first_login, is_disabled) VALUES (?, ?, ?, ?, 5, 1, 0)", schemaName)
 		if err := tx.Exec(insertAdminSQL, "admin", string(hash), "系统管理员", enterpriseID).Error; err != nil {
+			slog.Error("企业入驻-创建管理员用户失败", "error", err, "enterpriseId", enterpriseID)
 			return fmt.Errorf("创建管理员用户失败: %w", err)
 		}
 
@@ -289,6 +299,7 @@ func (s *PlatformService) OnboardEnterprise(ctx context.Context, req OnboardRequ
 			IPAddress: clientIP,
 		}
 		if err := logRepo.Create(opLog); err != nil {
+			slog.Error("企业入驻-写入操作日志失败", "error", err, "enterpriseId", enterpriseID)
 			return fmt.Errorf("写入操作日志失败: %w", err)
 		}
 
@@ -296,6 +307,7 @@ func (s *PlatformService) OnboardEnterprise(ctx context.Context, req OnboardRequ
 	})
 
 	if err != nil {
+		slog.Error("企业入驻事务失败", "error", err, "name", req.Name, "taxId", req.TaxID)
 		// 事务失败时补偿清理已创建的 Schema（忽略清理错误，由运维定期清理）
 		s.db.Exec("DROP DATABASE IF EXISTS `" + schemaName + "`")
 		return nil, err
@@ -333,6 +345,7 @@ func (s *PlatformService) ListEnterprises(ctx context.Context, page, pageSize in
 
 	enterprises, total, err := s.enterpriseRepo.ListWithFilter(page, pageSize, status, keyword)
 	if err != nil {
+		slog.Error("查询企业列表失败", "error", err)
 		return nil, fmt.Errorf("查询企业列表失败: %w", err)
 	}
 
@@ -363,6 +376,7 @@ func (s *PlatformService) GetEnterpriseDetail(ctx context.Context, enterpriseID 
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrEnterpriseNotFound
 		}
+		slog.Error("查询企业详情失败", "error", err, "enterpriseId", enterpriseID)
 		return nil, fmt.Errorf("查询企业失败: %w", err)
 	}
 
@@ -426,6 +440,7 @@ func (s *PlatformService) UpdateEnterpriseStatus(ctx context.Context, enterprise
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrEnterpriseNotFound
 		}
+		slog.Error("更新企业状态-查询企业失败", "error", err, "enterpriseId", enterpriseID)
 		return fmt.Errorf("查询企业失败: %w", err)
 	}
 
@@ -446,6 +461,7 @@ func (s *PlatformService) UpdateEnterpriseStatus(ctx context.Context, enterprise
 		// 使用 WHERE status = ? 原子更新，防止 TOCTOU 竞态
 		rowsAffected, err := entRepo.UpdateStatusAtomic(enterpriseID, ent.Status, req.Status)
 		if err != nil {
+			slog.Error("更新企业状态-原子更新失败", "error", err, "enterpriseId", enterpriseID)
 			return fmt.Errorf("更新企业状态失败: %w", err)
 		}
 		if rowsAffected == 0 {
@@ -466,6 +482,7 @@ func (s *PlatformService) UpdateEnterpriseStatus(ctx context.Context, enterprise
 			IPAddress: clientIP,
 		}
 		if err := logRepo.Create(opLog); err != nil {
+			slog.Error("更新企业状态-写入操作日志失败", "error", err, "enterpriseId", enterpriseID)
 			return fmt.Errorf("写入操作日志失败: %w", err)
 		}
 
@@ -493,6 +510,7 @@ func (s *PlatformService) GetPlatformMonitor(ctx context.Context) (*PlatformMoni
 	var totalEnt, activeEnt int64
 	sqlEnterprise := "SELECT COUNT(*) as total, COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) as active FROM yiyanzhiyun.enterprise"
 	if err := s.db.Raw(sqlEnterprise).Row().Scan(&totalEnt, &activeEnt); err != nil {
+		slog.Error("获取平台监控-查询企业统计失败", "error", err)
 		return nil, fmt.Errorf("查询企业统计失败: %w", err)
 	}
 	resp.TotalEnterprises = totalEnt
@@ -523,6 +541,7 @@ func (s *PlatformService) UpdatePlatformConfig(ctx context.Context, req Platform
 			return nil, ErrInvalidLogLevel
 		}
 		if err := s.configRepo.Upsert("log_level", req.LogLevel); err != nil {
+			slog.Error("更新平台配置-写入日志级别失败", "error", err)
 			return nil, fmt.Errorf("更新日志级别配置失败: %w", err)
 		}
 	}
@@ -530,6 +549,7 @@ func (s *PlatformService) UpdatePlatformConfig(ctx context.Context, req Platform
 	// 读取全部配置
 	configs, err := s.configRepo.GetAll()
 	if err != nil {
+		slog.Error("更新平台配置-读取平台配置失败", "error", err)
 		return nil, fmt.Errorf("读取平台配置失败: %w", err)
 	}
 

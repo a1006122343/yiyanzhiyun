@@ -9,13 +9,16 @@
 package handler
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"yiyan-backend/internal/logger"
 	"yiyan-backend/internal/model"
 	"yiyan-backend/internal/service"
 )
@@ -60,12 +63,16 @@ func mapUserServiceError(err error) (int, int) {
 // @return gin.HandlerFunc HTTP 处理器
 func CreateUser(svc *service.UserService) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		bodyBytes, _ := io.ReadAll(c.Request.Body)
+		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 		var req service.CreateUserRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
+			logger.FromContext(c).Warn("创建用户请求参数解析失败", "error", err, "bodyLen", len(bodyBytes))
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
 			return
 		}
 		if req.Account == "" || req.Name == "" || req.Department == "" || req.RoleID == 0 {
+			logger.FromContext(c).Warn("创建用户参数校验失败", "error", "账号、姓名、部门和角色ID不能为空")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "账号、姓名、部门和角色ID不能为空")
 			return
 		}
@@ -76,6 +83,11 @@ func CreateUser(svc *service.UserService) gin.HandlerFunc {
 		resp, err := svc.CreateUser(c.Request.Context(), db, req, eid)
 		if err != nil {
 			httpStatus, code := mapUserServiceError(err)
+			if httpStatus >= 500 {
+				logger.FromContext(c).Error("创建用户失败", "error", err, "account", req.Account)
+			} else {
+				logger.FromContext(c).Warn("创建用户失败", "error", err, "account", req.Account)
+			}
 			Error(c, httpStatus, code, model.ErrorMessage(code))
 			return
 		}
@@ -114,6 +126,11 @@ func ListUsers(svc *service.UserService) gin.HandlerFunc {
 		resp, err := svc.ListUsers(c.Request.Context(), db, query)
 		if err != nil {
 			httpStatus, code := mapUserServiceError(err)
+			if httpStatus >= 500 {
+				logger.FromContext(c).Error("查询用户列表失败", "error", err)
+			} else {
+				logger.FromContext(c).Warn("查询用户列表失败", "error", err)
+			}
 			Error(c, httpStatus, code, model.ErrorMessage(code))
 			return
 		}
@@ -132,16 +149,21 @@ func UpdateUser(svc *service.UserService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		targetAccount := c.Param("account")
 		if targetAccount == "" {
+			logger.FromContext(c).Warn("编辑用户缺少账号参数")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "缺少用户账号参数")
 			return
 		}
+		bodyBytes, _ := io.ReadAll(c.Request.Body)
+		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 		var req service.UpdateUserRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
+			logger.FromContext(c).Warn("编辑用户请求参数解析失败", "error", err, "body", string(bodyBytes))
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
 			return
 		}
 		// 至少需要一个有效字段
 		if req.Name == nil && req.Department == nil && req.RoleID == nil {
+			logger.FromContext(c).Warn("编辑用户参数校验失败", "error", "至少需要提供一个更新字段")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "至少需要提供一个更新字段")
 			return
 		}
@@ -149,6 +171,11 @@ func UpdateUser(svc *service.UserService) gin.HandlerFunc {
 
 		if err := svc.UpdateUser(c.Request.Context(), db, targetAccount, req); err != nil {
 			httpStatus, code := mapUserServiceError(err)
+			if httpStatus >= 500 {
+				logger.FromContext(c).Error("编辑用户失败", "error", err, "account", targetAccount)
+			} else {
+				logger.FromContext(c).Warn("编辑用户失败", "error", err, "account", targetAccount)
+			}
 			Error(c, httpStatus, code, model.ErrorMessage(code))
 			return
 		}
@@ -167,15 +194,20 @@ func DisableUser(svc *service.UserService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		targetAccount := c.Param("account")
 		if targetAccount == "" {
+			logger.FromContext(c).Warn("禁用用户缺少账号参数")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "缺少用户账号参数")
 			return
 		}
+		bodyBytes, _ := io.ReadAll(c.Request.Body)
+		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 		var req service.DisableUserRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
+			logger.FromContext(c).Warn("禁用用户请求参数解析失败", "error", err, "body", string(bodyBytes))
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请求参数格式错误")
 			return
 		}
 		if req.IsDisabled == nil {
+			logger.FromContext(c).Warn("禁用用户参数校验失败", "error", "isDisabled字段不能为空")
 			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "isDisabled 字段不能为空")
 			return
 		}
@@ -185,6 +217,11 @@ func DisableUser(svc *service.UserService) gin.HandlerFunc {
 
 		if err := svc.DisableUser(c.Request.Context(), db, targetAccount, operatorAccount, req); err != nil {
 			httpStatus, code := mapUserServiceError(err)
+			if httpStatus >= 500 {
+				logger.FromContext(c).Error("禁用用户失败", "error", err, "account", targetAccount)
+			} else {
+				logger.FromContext(c).Warn("禁用用户失败", "error", err, "account", targetAccount)
+			}
 			Error(c, httpStatus, code, model.ErrorMessage(code))
 			return
 		}
