@@ -640,12 +640,13 @@ func TestTableNames(t *testing.T) {
 		instance interface{ TableName() string }
 		expected string
 	}{
-		{"Enterprise", Enterprise{}, "enterprise"},
+		{"Enterprise", Enterprise{}, "yiyanzhiyun.enterprise"},
 		{"User", User{}, "user"},
 		{"Role", Role{}, "role"},
 		{"WecomBinding", WecomBinding{}, "wecom_binding"},
 		{"LoginAttempt", LoginAttempt{}, "login_attempt"},
-		{"PlatformOperationLog", PlatformOperationLog{}, "platform_operation_log"},
+		{"PlatformConfig", PlatformConfig{}, "yiyanzhiyun.platform_config"},
+		{"PlatformOperationLog", PlatformOperationLog{}, "yiyanzhiyun.platform_operation_log"},
 	}
 
 	for _, tt := range tests {

@@ -50,7 +50,7 @@ func (r *PlatformConfigRepo) Get(key string) (*model.PlatformConfig, error) {
 // @param value string 配置值
 // @return error 执行失败时返回错误
 func (r *PlatformConfigRepo) Upsert(key, value string) error {
-	sql := "INSERT INTO platform_config (config_key, config_value) VALUES (?, ?) AS new_row ON DUPLICATE KEY UPDATE config_value = new_row.config_value"
+	sql := "INSERT INTO yiyanzhiyun.platform_config (config_key, config_value) VALUES (?, ?) AS new_row ON DUPLICATE KEY UPDATE config_value = new_row.config_value"
 	return r.DB().Exec(sql, key, value).Error
 }
 

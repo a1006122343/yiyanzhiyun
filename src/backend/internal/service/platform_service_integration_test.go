@@ -350,7 +350,7 @@ func TestGetPlatformMonitorIntegration(t *testing.T) {
 		defer cleanup()
 		svc := NewPlatformService(gormDB)
 
-		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 			WillReturnRows(sqlmock.NewRows([]string{"total", "active"}).AddRow(3, 2))
 		mock.ExpectQuery("SELECT .enterprise_id. FROM.*enterprise").
 			WillReturnRows(sqlmock.NewRows([]string{"enterprise_id"}).
@@ -372,7 +372,7 @@ func TestGetPlatformMonitorIntegration(t *testing.T) {
 		defer cleanup()
 		svc := NewPlatformService(gormDB)
 
-		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 			WillReturnRows(sqlmock.NewRows([]string{"total", "active"}).AddRow(0, 0))
 		mock.ExpectQuery("SELECT .enterprise_id. FROM.*enterprise").
 			WillReturnRows(sqlmock.NewRows([]string{"enterprise_id"}))
@@ -390,7 +390,7 @@ func TestGetPlatformMonitorIntegration(t *testing.T) {
 		defer cleanup()
 		svc := NewPlatformService(gormDB)
 
-		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 			WillReturnError(errors.New("database unavailable"))
 
 		_, err := svc.GetPlatformMonitor(t.Context())
@@ -1003,7 +1003,7 @@ func TestSumAllTenantUsersWithBadSchemaIntegration(t *testing.T) {
 		svc := NewPlatformService(gormDB)
 
 		// 企业统计查询
-		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 			WillReturnRows(sqlmock.NewRows([]string{"total", "active"}).AddRow(2, 1))
 		// 查询企业 ID 列表
 		mock.ExpectQuery("SELECT .enterprise_id. FROM.*enterprise").
@@ -1026,7 +1026,7 @@ func TestSumAllTenantUsersWithBadSchemaIntegration(t *testing.T) {
 		defer cleanup()
 		svc := NewPlatformService(gormDB)
 
-		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 			WillReturnRows(sqlmock.NewRows([]string{"total", "active"}).AddRow(1, 1))
 		mock.ExpectQuery("SELECT .enterprise_id. FROM.*enterprise").
 			WillReturnRows(sqlmock.NewRows([]string{"enterprise_id"}).AddRow("eid001"))

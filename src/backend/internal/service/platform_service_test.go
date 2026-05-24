@@ -855,13 +855,13 @@ func TestGetPlatformMonitor(t *testing.T) {
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				// 企业统计：3 企业，2 活跃
 				statRows := sqlmock.NewRows([]string{"total", "active"}).AddRow(3, 2)
-				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 					WillReturnRows(statRows)
 
 				// sumAllTenantUsers: 先查所有 enterprise_id
 				eidRows := sqlmock.NewRows([]string{"enterprise_id"}).
 					AddRow("eid001").AddRow("eid002").AddRow("eid003")
-				// GORM Find into []string: SELECT enterprise_id FROM enterprise
+				// GORM Find into []string: SELECT enterprise_id FROM `yiyanzhiyun`.`enterprise`
 				mock.ExpectQuery("SELECT .enterprise_id. FROM.*enterprise").
 					WillReturnRows(eidRows)
 
@@ -878,7 +878,7 @@ func TestGetPlatformMonitor(t *testing.T) {
 			name: "TC-A5-02-P1-0个企业",
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				statRows := sqlmock.NewRows([]string{"total", "active"}).AddRow(0, 0)
-				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 					WillReturnRows(statRows)
 
 				// 空企业列表
@@ -896,7 +896,7 @@ func TestGetPlatformMonitor(t *testing.T) {
 			name: "TC-A5-03-P1-1个企业",
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				statRows := sqlmock.NewRows([]string{"total", "active"}).AddRow(1, 1)
-				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 					WillReturnRows(statRows)
 
 				eidRows := sqlmock.NewRows([]string{"enterprise_id"}).AddRow("eid001")
@@ -914,7 +914,7 @@ func TestGetPlatformMonitor(t *testing.T) {
 		{
 			name: "TC-A5-04-P2-企业统计查询失败",
 			mockSetup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 					WillReturnError(errors.New("database connection lost"))
 			},
 			wantTotalEnt:   0,

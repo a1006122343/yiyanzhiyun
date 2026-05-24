@@ -473,7 +473,7 @@ func TestPlatformMonitorIntegration(t *testing.T) {
 		defer cleanup()
 		svc := service.NewPlatformService(gormDB)
 
-		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 			WillReturnRows(sqlmock.NewRows([]string{"total", "active"}).AddRow(5, 3))
 
 		mock.ExpectQuery("SELECT .enterprise_id. FROM.*enterprise").
@@ -502,7 +502,7 @@ func TestPlatformMonitorIntegration(t *testing.T) {
 		defer cleanup()
 		svc := service.NewPlatformService(gormDB)
 
-		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+		mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 			WillReturnError(fmt.Errorf("database unavailable"))
 
 		r, _ := setupPlatformIntegrationRouter(t, svc)

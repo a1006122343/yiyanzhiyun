@@ -19,7 +19,8 @@ type Enterprise struct {
 	ExpiredAt          *time.Time `gorm:"column:expired_at" json:"expiredAt,omitempty"`
 }
 
-// TableName 指定企业表所属的平台 Schema
+// TableName 指定企业表全限定名（yiyanzhiyun.enterprise），
+// 防止连接池中残留的 USE tenant_xxx 导致查询目标 Schema 错误
 func (Enterprise) TableName() string {
-	return "enterprise"
+	return "yiyanzhiyun.enterprise"
 }

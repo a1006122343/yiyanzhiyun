@@ -684,7 +684,7 @@ func TestPlatformMonitorHandler(t *testing.T) {
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				// 企业统计查询
 				statRows := sqlmock.NewRows([]string{"total", "active"}).AddRow(3, 2)
-				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 					WillReturnRows(statRows)
 
 				// sumAllTenantUsers：查 enterprise_id 列表
@@ -703,7 +703,7 @@ func TestPlatformMonitorHandler(t *testing.T) {
 		{
 			name: "失败-DB错误→500",
 			mockSetup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM enterprise").
+				mock.ExpectQuery("COUNT\\(\\*\\) as total.*COALESCE.*status.*FROM yiyanzhiyun.enterprise").
 					WillReturnError(errors.New("database connection lost"))
 			},
 			wantHTTPStatus: http.StatusInternalServerError,

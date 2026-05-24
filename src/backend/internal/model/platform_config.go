@@ -15,7 +15,8 @@ type PlatformConfig struct {
 	UpdatedAt   time.Time `gorm:"column:updated_at;autoUpdateTime" json:"updatedAt"`
 }
 
-// TableName 指定平台配置表名
+// TableName 指定平台配置表全限定名（yiyanzhiyun.platform_config），
+// 防止连接池中残留的 USE tenant_xxx 导致查询目标 Schema 错误
 func (PlatformConfig) TableName() string {
-	return "platform_config"
+	return "yiyanzhiyun.platform_config"
 }

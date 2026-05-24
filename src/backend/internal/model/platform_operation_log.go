@@ -18,6 +18,8 @@ type PlatformOperationLog struct {
 	CreatedAt time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
 }
 
+// TableName 指定平台操作日志表全限定名（yiyanzhiyun.platform_operation_log），
+// 防止连接池中残留的 USE tenant_xxx 导致查询目标 Schema 错误
 func (PlatformOperationLog) TableName() string {
-	return "platform_operation_log"
+	return "yiyanzhiyun.platform_operation_log"
 }
