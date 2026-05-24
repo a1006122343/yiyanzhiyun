@@ -131,6 +131,8 @@ func TestMapAuthServiceError(t *testing.T) {
 		{"TC-ME05-ErrWeComUnbound→400+WeComUnbound", service.ErrWeComUnbound, http.StatusBadRequest, model.ErrCodeWeComUnbound},
 		{"TC-ME06-ErrWeakPassword→400+WeakPassword", service.ErrWeakPassword, http.StatusBadRequest, model.ErrCodeWeakPassword},
 		{"TC-ME07-ErrWrongOldPassword→400+WrongOldPassword", service.ErrWrongOldPassword, http.StatusBadRequest, model.ErrCodeWrongOldPassword},
+		{"TC-ME09-ErrEnterpriseSuspended→403+EnterpriseSuspended", service.ErrEnterpriseSuspended, http.StatusForbidden, model.ErrCodeEnterpriseSuspended},
+		{"TC-ME10-ErrEnterpriseArchived→403+EnterpriseArchived", service.ErrEnterpriseArchived, http.StatusForbidden, model.ErrCodeEnterpriseArchived},
 		{"TC-ME08-普通错误→500+InternalServer", errors.New("something went wrong"), http.StatusInternalServerError, model.ErrCodeInternalServer},
 		{"TC-ME08-wrapped错误→500+InternalServer", errors.New("wrapped db error"), http.StatusInternalServerError, model.ErrCodeInternalServer},
 	}
@@ -550,6 +552,13 @@ func TestAuthHandler_Integration_Login(t *testing.T) {
 
 	now := mustParseTime("2025-01-15T10:30:00Z")
 
+	// 模拟企业状态查询（active）
+	entRows := sqlmock.NewRows([]string{"enterprise_id", "name", "tax_id", "industry", "status", "hosted_consultant_id", "created_at", "expired_at"}).
+		AddRow("ent001", "测试企业", "TAX001", "信息技术", "active", nil, time.Now(), nil)
+	mock.ExpectQuery("SELECT \\* FROM `yiyanzhiyun`\\.`enterprise` WHERE enterprise_id").
+		WithArgs("ent001", sqlmock.AnyArg()).
+		WillReturnRows(entRows)
+
 	mock.ExpectBegin()
 	mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 
@@ -934,6 +943,13 @@ func TestLogin_LockedResponse(t *testing.T) {
 
 	// 构造一个 LockedUntil 在未来 20 分钟的用户，isAccountLocked 直接返回 LockError
 	futureLock := time.Now().Add(20 * time.Minute)
+
+	// 模拟企业状态查询（active）
+	entRows := sqlmock.NewRows([]string{"enterprise_id", "name", "tax_id", "industry", "status", "hosted_consultant_id", "created_at", "expired_at"}).
+		AddRow("ent001", "测试企业", "TAX001", "信息技术", "active", nil, time.Now(), nil)
+	mock.ExpectQuery("SELECT \\* FROM `yiyanzhiyun`\\.`enterprise` WHERE enterprise_id").
+		WithArgs("ent001", sqlmock.AnyArg()).
+		WillReturnRows(entRows)
 
 	mock.ExpectBegin()
 	mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))

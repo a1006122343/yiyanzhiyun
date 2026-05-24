@@ -476,15 +476,15 @@ describe('Sidebar 集成测试', () => {
     })
 
     /**
-     * TC18 普通员工角色不显示风控驾驶舱菜单
-     * 覆盖路径：userRole === '普通员工' → filteredTenantMenus 过滤掉 /dashboard
+     * TC18 R2 角色不显示风控驾驶舱菜单
+     * 覆盖路径：userRole === 'R2' → filteredTenantMenus 过滤掉 /dashboard
      */
-    it('TC18 普通员工角色不显示风控驾驶舱菜单', async () => {
+    it('TC18 R2 角色不显示风控驾驶舱菜单', async () => {
       storeState.userInfo = {
         level: 'tenant',
         userId: 't2',
-        name: '普通员工测试',
-        role: '普通员工',
+        name: 'R2测试',
+        role: 'R2',
         enterpriseId: 'ent-001',
         needChangePassword: false,
       }
@@ -492,7 +492,7 @@ describe('Sidebar 集成测试', () => {
       await nextTick()
 
       const topLevelItems = wrapper.findAll('.el-menu--vertical > .el-menu-item')
-      // 普通员工只有 5 个顶级独立菜单项（风控驾驶舱被隐藏）
+      // 普通研发人员只有 5 个顶级独立菜单项（风控驾驶舱被隐藏）
       expect(topLevelItems.length).toBe(5)
 
       const itemTexts = topLevelItems.map((item) => item.text())
@@ -514,10 +514,10 @@ describe('Sidebar 集成测试', () => {
     })
 
     /**
-     * TC19 非普通员工角色显示风控驾驶舱菜单
-     * 覆盖路径：userRole !== '普通员工' → 完整菜单（含 /dashboard）
+     * TC19 非R2 角色显示风控驾驶舱菜单
+     * 覆盖路径：userRole !== 'R2' → 完整菜单（含 /dashboard）
      */
-    it('TC19 非普通员工角色显示风控驾驶舱菜单', async () => {
+    it('TC19 非R2 角色显示风控驾驶舱菜单', async () => {
       storeState.userInfo = {
         level: 'tenant',
         userId: 't3',
@@ -551,11 +551,11 @@ describe('Sidebar 集成测试', () => {
         enterpriseId: 'ent-001',
         needChangePassword: false,
       }
-      localStorage.setItem('userRole', '普通员工')
+      localStorage.setItem('userRole', 'R2')
       const wrapper = mountSidebar(false)
       await nextTick()
 
-      // 因为 localStorage 中 userRole='普通员工'，风控驾驶舱应被隐藏
+      // 因为 localStorage 中 userRole='R2'，风控驾驶舱应被隐藏
       const topLevelItems = wrapper.findAll('.el-menu--vertical > .el-menu-item')
       expect(topLevelItems.length).toBe(5)
 

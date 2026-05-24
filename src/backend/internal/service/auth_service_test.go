@@ -75,21 +75,42 @@ func userColumns() []string {
 	return []string{"account", "password_hash", "name", "enterprise_id", "department", "role_id", "wecom_openid", "is_first_login", "is_disabled", "locked_until", "created_at"}
 }
 
+// enterpriseColumns 返回 Enterprise 表 GORM 列名（yiyanzhiyun.enterprise）
+func enterpriseColumns() []string {
+	return []string{"enterprise_id", "name", "tax_id", "industry", "status", "hosted_consultant_id", "created_at", "expired_at"}
+}
+
 // roleColumns 返回 Role 表 GORM 列名
 func roleColumns() []string {
 	return []string{"role_id", "name", "level", "policy_id", "description"}
+}
+
+// mockEnterpriseActive 设置企业状态查询的 mock 期望，返回 status='active' 的企业行
+//
+// 功能描述：Login 方法在开启事务前会查询 yiyanzhiyun.enterprise 检查企业状态，
+// 此辅助函数模拟返回一个 active 状态的企业，并在 mock 中注册期望查询
+//
+// @param mock sqlmock.Sqlmock 用于设置期望
+// @param enterpriseID string 企业 ID（如 "ent001"）
+func mockEnterpriseActive(mock sqlmock.Sqlmock, enterpriseID string) {
+	entRows := sqlmock.NewRows(enterpriseColumns()).
+		AddRow(enterpriseID, "测试企业", "TAX001", "信息技术", "active", nil, time.Now(), nil)
+	mock.ExpectQuery("SELECT \\* FROM `yiyanzhiyun`\\.`enterprise` WHERE enterprise_id").
+		WithArgs(enterpriseID, sqlmock.AnyArg()).
+		WillReturnRows(entRows)
 }
 
 // setupLoginSuccessMocks 设置 Login 成功路径的 sqlmock 期望
 //
 // 功能描述：mock 完整 Login 成功流程：
 //
-//	Begin → USE schema → Query user → Check lock(0) → Record success →
+//	Enterprise → Begin → USE schema → Query user → Check lock(0) → Record success →
 //	Query role → Commit
 //
 // @param mock sqlmock.Sqlmock
 // @param userHash string 用户密码哈希
 func setupLoginSuccessMocks(mock sqlmock.Sqlmock, userHash string) {
+	mockEnterpriseActive(mock, "ent001")
 	mock.ExpectBegin()
 	mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 
@@ -176,6 +197,7 @@ func TestAuthService_Login(t *testing.T) {
 		svc, mock, cleanup := newMockAuthService(t)
 		defer cleanup()
 
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 
@@ -234,6 +256,7 @@ func TestAuthService_Login(t *testing.T) {
 		svc, mock, cleanup := newMockAuthService(t)
 		defer cleanup()
 
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin().WillReturnError(errors.New("connection refused"))
 
 		resp, err := svc.Login(t.Context(), validReq, "192.168.1.1")
@@ -247,6 +270,7 @@ func TestAuthService_Login(t *testing.T) {
 		svc, mock, cleanup := newMockAuthService(t)
 		defer cleanup()
 
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnError(errors.New("unknown database"))
 		mock.ExpectRollback()
@@ -262,6 +286,7 @@ func TestAuthService_Login(t *testing.T) {
 		svc, mock, cleanup := newMockAuthService(t)
 		defer cleanup()
 
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery("SELECT \\* FROM .*user.*WHERE account").
@@ -279,6 +304,7 @@ func TestAuthService_Login(t *testing.T) {
 		svc, mock, cleanup := newMockAuthService(t)
 		defer cleanup()
 
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		// 返回空结果 → gorm.ErrRecordNotFound
@@ -300,6 +326,7 @@ func TestAuthService_Login(t *testing.T) {
 		defer cleanup()
 
 		userHash := testBcryptHash(t, testPassword)
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
@@ -321,6 +348,7 @@ func TestAuthService_Login(t *testing.T) {
 		defer cleanup()
 
 		userHash := testBcryptHash(t, testPassword)
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		// locked_until=NULL → 保底逻辑：查到 count>=5 → UpdateLockedUntilWithTx → LockError
@@ -355,6 +383,7 @@ func TestAuthService_Login(t *testing.T) {
 		defer cleanup()
 
 		userHash := testBcryptHash(t, testPassword)
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
@@ -381,6 +410,7 @@ func TestAuthService_Login(t *testing.T) {
 		defer cleanup()
 
 		wrongHash := testBcryptHash(t, "wrongpassword")
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
@@ -426,6 +456,7 @@ func TestAuthService_Login(t *testing.T) {
 		defer cleanup()
 
 		wrongHash := testBcryptHash(t, "wrongpassword")
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
@@ -461,6 +492,7 @@ func TestAuthService_Login(t *testing.T) {
 		defer cleanup()
 
 		userHash := testBcryptHash(t, testPassword)
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
@@ -490,6 +522,72 @@ func TestAuthService_Login(t *testing.T) {
 		assert.Error(t, err)
 		assert.Nil(t, resp)
 		assert.Contains(t, err.Error(), "查询角色信息失败")
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// TC-L18: 企业暂停服务 → ErrEnterpriseSuspended
+	t.Run("TC-L18-企业暂停服务", func(t *testing.T) {
+		svc, mock, cleanup := newMockAuthService(t)
+		defer cleanup()
+
+		entRows := sqlmock.NewRows(enterpriseColumns()).
+			AddRow("ent001", "暂停企业", "TAX001", "信息技术", "suspended", nil, time.Now(), nil)
+		mock.ExpectQuery("SELECT \\* FROM `yiyanzhiyun`\\.`enterprise` WHERE enterprise_id").
+			WithArgs("ent001", sqlmock.AnyArg()).
+			WillReturnRows(entRows)
+
+		resp, err := svc.Login(t.Context(), validReq, "192.168.1.1")
+		assert.ErrorIs(t, err, ErrEnterpriseSuspended)
+		assert.Nil(t, resp)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// TC-L19: 企业已归档 → ErrEnterpriseArchived
+	t.Run("TC-L19-企业已归档", func(t *testing.T) {
+		svc, mock, cleanup := newMockAuthService(t)
+		defer cleanup()
+
+		entRows := sqlmock.NewRows(enterpriseColumns()).
+			AddRow("ent001", "归档企业", "TAX001", "信息技术", "archived", nil, time.Now(), nil)
+		mock.ExpectQuery("SELECT \\* FROM `yiyanzhiyun`\\.`enterprise` WHERE enterprise_id").
+			WithArgs("ent001", sqlmock.AnyArg()).
+			WillReturnRows(entRows)
+
+		resp, err := svc.Login(t.Context(), validReq, "192.168.1.1")
+		assert.ErrorIs(t, err, ErrEnterpriseArchived)
+		assert.Nil(t, resp)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// TC-L20: 企业不存在 → ErrUserNotFound（不暴露企业是否存在的语义）
+	t.Run("TC-L20-企业不存在", func(t *testing.T) {
+		svc, mock, cleanup := newMockAuthService(t)
+		defer cleanup()
+
+		entRows := sqlmock.NewRows(enterpriseColumns())
+		mock.ExpectQuery("SELECT \\* FROM `yiyanzhiyun`\\.`enterprise` WHERE enterprise_id").
+			WithArgs("ent001", sqlmock.AnyArg()).
+			WillReturnRows(entRows)
+
+		resp, err := svc.Login(t.Context(), validReq, "192.168.1.1")
+		assert.ErrorIs(t, err, ErrUserNotFound)
+		assert.Nil(t, resp)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	// TC-L21: 企业查询DB错误 → 非 sentinel error
+	t.Run("TC-L21-企业查询DB错误", func(t *testing.T) {
+		svc, mock, cleanup := newMockAuthService(t)
+		defer cleanup()
+
+		mock.ExpectQuery("SELECT \\* FROM `yiyanzhiyun`\\.`enterprise` WHERE enterprise_id").
+			WithArgs("ent001", sqlmock.AnyArg()).
+			WillReturnError(errors.New("connection timeout"))
+
+		resp, err := svc.Login(t.Context(), validReq, "192.168.1.1")
+		assert.Error(t, err)
+		assert.Nil(t, resp)
+		assert.Contains(t, err.Error(), "查询企业状态失败")
 		assert.NoError(t, mock.ExpectationsWereMet())
 	})
 }
@@ -1178,6 +1276,7 @@ func TestAuthService_Login_LockedAdvanced(t *testing.T) {
 		userHash := testBcryptHash(t, testPassword)
 		futureLock := time.Now().Add(20 * time.Minute)
 
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
@@ -1207,6 +1306,7 @@ func TestAuthService_Login_LockedAdvanced(t *testing.T) {
 		userHash := testBcryptHash(t, testPassword)
 		expiredLock := time.Now().Add(-5 * time.Minute)
 
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
@@ -1244,6 +1344,7 @@ func TestAuthService_Login_LockedAdvanced(t *testing.T) {
 		defer cleanup()
 
 		userHash := testBcryptHash(t, testPassword)
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		// locked_until=NULL（正常用户）
@@ -1276,6 +1377,7 @@ func TestAuthService_Login_LockedAdvanced(t *testing.T) {
 		defer cleanup()
 
 		wrongHash := testBcryptHash(t, "wrongpassword")
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).
@@ -1310,6 +1412,7 @@ func TestAuthService_Login_LockedAdvanced(t *testing.T) {
 		defer cleanup()
 
 		wrongHash := testBcryptHash(t, "wrongpassword")
+		mockEnterpriseActive(mock, "ent001")
 		mock.ExpectBegin()
 		mock.ExpectExec("USE tenant_ent001").WillReturnResult(sqlmock.NewResult(0, 0))
 		userRows := sqlmock.NewRows(userColumns()).

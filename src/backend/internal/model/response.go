@@ -97,6 +97,8 @@ var errorMessages = map[int]string{
 	ErrCodeRBACMissingRole:         "缺少角色信息",
 	ErrCodeRBACRoleInvalid:         "角色信息无效",
 	ErrCodeRBACDenied:              "无权访问该资源",
+	ErrCodeEnterpriseSuspended:     "企业已暂停服务，请联系服务商",
+	ErrCodeEnterpriseArchived:      "企业已归档，请联系服务商",
 
 	// 41xx — 项目 / 工时
 	ErrCodeTimesheetOver24h:     "单日工时超过24小时",

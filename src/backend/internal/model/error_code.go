@@ -55,6 +55,8 @@ const (
 	ErrCodeRBACMissingRole                       // 缺少角色信息
 	ErrCodeRBACRoleInvalid                       // 角色信息无效
 	ErrCodeRBACDenied                            // 无权访问该资源
+	ErrCodeEnterpriseSuspended                   // 企业已暂停服务
+	ErrCodeEnterpriseArchived                    // 企业已归档
 )
 
 // 41xx — 项目 / 工时

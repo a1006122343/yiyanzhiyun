@@ -91,7 +91,8 @@ func TestErrorMessage_UnknownCodes(t *testing.T) {
 		{"1xxx末+1间隙-1008", 1008},
 		// 2xxx 间隙（原2009，现已被ErrCodeOldPasswordRequired占用）
 		{"2xxx末+1间隙-2010", 2010},
-		{"3xxx末+1间隙-3007", 3007},
+		// 3007/3008 已分配给 ErrCodeEnterpriseSuspended/ErrCodeEnterpriseArchived
+		{"3xxx末+1间隙-3009", 3009},
 		// 41xx iota 末+1 间隙
 		{"41xx末+1间隙-4106", 4106},
 		// 42xx iota 末+1 间隙 (4204 后 4205 未定义)
@@ -142,9 +143,11 @@ func TestErrorMessage_BoundaryGaps(t *testing.T) {
 		{"已知-2008", 2008, "会话超时"},
 		{"已知-2009", 2009, "非首次登录必须提供原密码"},
 		{"未知-2010", 2010, ""},
-		// 3xxx 末码 3006：周边验证
+		// 3xxx 末码 3008：周边验证（3007/3008 为企业暂停/归档）
 		{"已知-3006", 3006, "无权访问该资源"},
-		{"未知-3007", 3007, ""},
+		{"已知-3007", 3007, "企业已暂停服务，请联系服务商"},
+		{"已知-3008", 3008, "企业已归档，请联系服务商"},
+		{"未知-3009", 3009, ""},
 		// 41xx 末码 4105：周边验证
 		{"已知-4105", 4105, "项目编号已存在"},
 		{"未知-4106", 4106, ""},
@@ -408,13 +411,15 @@ func TestErrorCodeConstants(t *testing.T) {
 	checkConst(t, "ErrCodeSessionTimeout", ErrCodeSessionTimeout, 2008)
 	checkConst(t, "ErrCodeOldPasswordRequired", ErrCodeOldPasswordRequired, 2009)
 
-	// ── 3xxx 平台层（iota 从 3001 起，共 6 个） ──
+	// ── 3xxx 平台层（iota 从 3001 起，共 8 个） ──
 	checkConst(t, "ErrCodeTaxIDDuplicate", ErrCodeTaxIDDuplicate, 3001)
 	checkConst(t, "ErrCodeSchemaCreationFailed", ErrCodeSchemaCreationFailed, 3002)
 	checkConst(t, "ErrCodeEnterpriseStatusInvalid", ErrCodeEnterpriseStatusInvalid, 3003)
 	checkConst(t, "ErrCodeRBACMissingRole", ErrCodeRBACMissingRole, 3004)
 	checkConst(t, "ErrCodeRBACRoleInvalid", ErrCodeRBACRoleInvalid, 3005)
 	checkConst(t, "ErrCodeRBACDenied", ErrCodeRBACDenied, 3006)
+	checkConst(t, "ErrCodeEnterpriseSuspended", ErrCodeEnterpriseSuspended, 3007)
+	checkConst(t, "ErrCodeEnterpriseArchived", ErrCodeEnterpriseArchived, 3008)
 
 	// ── 41xx 项目/工时（iota 从 4101 起，共 5 个） ──
 	checkConst(t, "ErrCodeTimesheetOver24h", ErrCodeTimesheetOver24h, 4101)
@@ -521,6 +526,8 @@ func TestErrorCodeConstants_NoOverlap(t *testing.T) {
 		{"ErrCodeRBACMissingRole", ErrCodeRBACMissingRole},
 		{"ErrCodeRBACRoleInvalid", ErrCodeRBACRoleInvalid},
 		{"ErrCodeRBACDenied", ErrCodeRBACDenied},
+		{"ErrCodeEnterpriseSuspended", ErrCodeEnterpriseSuspended},
+		{"ErrCodeEnterpriseArchived", ErrCodeEnterpriseArchived},
 		// 41xx
 		{"ErrCodeTimesheetOver24h", ErrCodeTimesheetOver24h},
 		{"ErrCodeTimesheetOver60h", ErrCodeTimesheetOver60h},
@@ -594,6 +601,7 @@ func TestErrorCodeConstants_ErrorMessageMapping(t *testing.T) {
 		ErrCodeTaxIDDuplicate, ErrCodeSchemaCreationFailed,
 		ErrCodeEnterpriseStatusInvalid, ErrCodeRBACMissingRole,
 		ErrCodeRBACRoleInvalid, ErrCodeRBACDenied,
+		ErrCodeEnterpriseSuspended, ErrCodeEnterpriseArchived,
 		// 41xx
 		ErrCodeTimesheetOver24h, ErrCodeTimesheetOver60h,
 		ErrCodeTimesheetApproved, ErrCodeProjectInvalidState,

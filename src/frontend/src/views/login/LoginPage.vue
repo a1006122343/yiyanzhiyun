@@ -85,11 +85,17 @@ async function handleLogin() {
       }
     }
   } catch (err: unknown) {
-    // 拦截器已统一处理错误提示，此处处理 2002 登录锁定特殊情况
-    if (err instanceof ApiError && err.code === 2002) {
-      const lockData = err.data as { remainingSeconds?: number; lockedUntil?: string } | undefined
-      if (lockData?.remainingSeconds !== undefined) {
-        ElMessage.warning(`账号已被锁定，剩余 ${Math.ceil(lockData.remainingSeconds / 60)} 分钟后解锁`)
+    // 拦截器已统一处理错误提示，此处处理需要友好提示的特殊业务错误码
+    if (err instanceof ApiError) {
+      if (err.code === 2002) {
+        const lockData = err.data as { remainingSeconds?: number; lockedUntil?: string } | undefined
+        if (lockData?.remainingSeconds !== undefined) {
+          ElMessage.warning(`账号已被锁定，剩余 ${Math.ceil(lockData.remainingSeconds / 60)} 分钟后解锁`)
+        }
+      } else if (err.code === 3007) {
+        ElMessage.error('该企业已暂停服务，请联系服务商恢复')
+      } else if (err.code === 3008) {
+        ElMessage.error('该企业已归档，如需继续使用请联系服务商')
       }
     }
   } finally {

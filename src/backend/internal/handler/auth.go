@@ -59,6 +59,10 @@ func mapAuthServiceError(err error) (int, int, interface{}) {
 		return http.StatusBadRequest, model.ErrCodeWrongOldPassword, nil
 	case errors.Is(err, service.ErrOldPasswordRequired):
 		return http.StatusBadRequest, model.ErrCodeOldPasswordRequired, nil
+	case errors.Is(err, service.ErrEnterpriseSuspended):
+		return http.StatusForbidden, model.ErrCodeEnterpriseSuspended, nil
+	case errors.Is(err, service.ErrEnterpriseArchived):
+		return http.StatusForbidden, model.ErrCodeEnterpriseArchived, nil
 	default:
 		return http.StatusInternalServerError, model.ErrCodeInternalServer, nil
 	}

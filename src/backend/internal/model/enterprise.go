@@ -7,6 +7,13 @@ package model
 
 import "time"
 
+// 企业状态常量
+const (
+	EnterpriseStatusActive    = "active"
+	EnterpriseStatusSuspended = "suspended"
+	EnterpriseStatusArchived  = "archived"
+)
+
 // Enterprise 企业租户
 type Enterprise struct {
 	EnterpriseID       string     `gorm:"column:enterprise_id;primaryKey;size:32" json:"enterpriseId"`

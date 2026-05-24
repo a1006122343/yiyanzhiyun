@@ -50,6 +50,12 @@ var (
 	// ErrWrongOldPassword 原密码错误
 	ErrWrongOldPassword = errors.New("原密码错误")
 
+	// ErrEnterpriseSuspended 企业已暂停服务，禁止登录
+	ErrEnterpriseSuspended = errors.New("企业已暂停服务")
+
+	// ErrEnterpriseArchived 企业已归档，禁止登录
+	ErrEnterpriseArchived = errors.New("企业已归档")
+
 	// ErrOldPasswordRequired 非首次登录用户修改密码时必须提供原密码
 	ErrOldPasswordRequired = errors.New("非首次登录必须提供原密码")
 )
@@ -188,6 +194,25 @@ func (s *AuthService) Login(ctx context.Context, req LoginRequest, clientIP stri
 	if !enterpriseIDLoginRegex.MatchString(req.EnterpriseID) {
 		slog.Warn("Login-enterpriseID校验失败", "enterpriseId", req.EnterpriseID)
 		return nil, ErrUserNotFound
+	}
+
+	// 检查企业状态，暂停或归档的企业禁止登录
+	var ent model.Enterprise
+	if err := s.db.Where("enterprise_id = ?", req.EnterpriseID).First(&ent).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			slog.Warn("Login-企业不存在", "enterpriseId", req.EnterpriseID)
+			return nil, ErrUserNotFound
+		}
+		slog.Error("Login-查询企业状态失败", "error", err, "enterpriseId", req.EnterpriseID)
+		return nil, fmt.Errorf("查询企业状态失败: %w", err)
+	}
+	if ent.Status == model.EnterpriseStatusSuspended {
+		slog.Warn("Login-企业已暂停服务", "enterpriseId", req.EnterpriseID)
+		return nil, ErrEnterpriseSuspended
+	}
+	if ent.Status == model.EnterpriseStatusArchived {
+		slog.Warn("Login-企业已归档", "enterpriseId", req.EnterpriseID)
+		return nil, ErrEnterpriseArchived
 	}
 
 	schemaName := "tenant_" + req.EnterpriseID
