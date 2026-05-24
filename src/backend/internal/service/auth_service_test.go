@@ -590,6 +590,51 @@ func TestAuthService_Login(t *testing.T) {
 		assert.Contains(t, err.Error(), "查询企业状态失败")
 		assert.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	// TC-L22: platform 用户登录 → 跳过企业状态检查，直接查 tenant_platform.user
+	t.Run("TC-L22-platform用户登录跳过企业状态检查", func(t *testing.T) {
+		svc, mock, cleanup := newMockAuthService(t)
+		defer cleanup()
+
+		userHash, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
+		platformReq := LoginRequest{EnterpriseID: "platform", Account: "admin", Password: "admin123"}
+
+		// platform 用户跳过 enterprise 查询，直接进入事务
+		mock.ExpectBegin()
+		mock.ExpectExec("USE tenant_platform").WillReturnResult(sqlmock.NewResult(0, 0))
+
+		now := time.Now()
+		userRows := sqlmock.NewRows(userColumns()).
+			AddRow("admin", string(userHash), "服务商管理员", "platform", nil, 0, nil, false, false, nil, now)
+		mock.ExpectQuery("SELECT \\* FROM `user` WHERE account").
+			WithArgs("admin", sqlmock.AnyArg()).
+			WillReturnRows(userRows)
+
+		// isAccountLocked: 0 次失败 → 未锁定
+		lockRows := sqlmock.NewRows([]string{"count"}).AddRow(0)
+		mock.ExpectQuery("SELECT count\\(\\*\\) FROM .*login_attempt.*WHERE").
+			WillReturnRows(lockRows)
+
+		mock.ExpectExec("INSERT INTO .*login_attempt.*").WillReturnResult(sqlmock.NewResult(1, 1))
+
+		// 清除 locked_until
+		mock.ExpectExec("UPDATE .*user.*SET.*locked_until").WillReturnResult(sqlmock.NewResult(0, 1))
+
+		roleRows := sqlmock.NewRows(roleColumns()).
+			AddRow(0, "R0", "platform", nil, nil)
+		mock.ExpectQuery("SELECT \\* FROM .*role.*WHERE role_id").
+			WithArgs(0, sqlmock.AnyArg()).
+			WillReturnRows(roleRows)
+
+		mock.ExpectCommit()
+
+		resp, err := svc.Login(t.Context(), platformReq, "192.168.1.1")
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, "R0", resp.Role)
+		assert.Equal(t, "platform", resp.Level)
+		assert.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 // =============================================================================
