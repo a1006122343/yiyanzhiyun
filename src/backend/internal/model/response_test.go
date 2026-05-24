@@ -647,6 +647,11 @@ func TestTableNames(t *testing.T) {
 		{"LoginAttempt", LoginAttempt{}, "login_attempt"},
 		{"PlatformConfig", PlatformConfig{}, "yiyanzhiyun.platform_config"},
 		{"PlatformOperationLog", PlatformOperationLog{}, "yiyanzhiyun.platform_operation_log"},
+		{"Project", Project{}, "project"},
+		{"ProjectBudget", ProjectBudget{}, "project_budget"},
+		{"ProjectChangeLog", ProjectChangeLog{}, "project_change_log"},
+		{"ProjectMember", ProjectMember{}, "project_member"},
+		{"ProjectAttachment", ProjectAttachment{}, "project_attachment"},
 	}
 
 	for _, tt := range tests {

@@ -106,15 +106,18 @@
           </div>
 
           <div class="status-manage__actions">
-            <!-- pending_approval：等待审批 -->
+            <!-- pending_approval：审批通过 / 驳回 -->
             <template v-if="project.status === 'pending_approval'">
-              <el-text type="info" size="small">等待审批</el-text>
+              <el-button type="success" :loading="statusChanging" @click="handleApprove(true)">审批通过</el-button>
+              <el-button type="danger" :loading="statusChanging" @click="handleApprove(false)">驳回</el-button>
             </template>
 
-            <!-- active：可暂停 / 申请结项 -->
+            <!-- active：可暂停 / 申请结项 / 申请变更 -->
             <template v-else-if="project.status === 'active'">
               <el-button type="warning" :loading="statusChanging" @click="handleSuspend">暂停项目</el-button>
               <el-button type="primary" :loading="statusChanging" @click="handleComplete">申请结项</el-button>
+              <el-button :loading="statusChanging" @click="openChangeDialog">申请变更</el-button>
+              <el-button v-if="hasPendingChange" type="primary" @click="openChangeApproveDialog">审批变更</el-button>
             </template>
 
             <!-- suspended：可恢复 -->
@@ -122,9 +125,10 @@
               <el-button type="success" :loading="statusChanging" @click="handleResume">恢复项目</el-button>
             </template>
 
-            <!-- pending_acceptance：可验收通过 -->
+            <!-- pending_acceptance：验收通过 / 驳回 -->
             <template v-else-if="project.status === 'pending_acceptance'">
-              <el-button type="success" :loading="statusChanging" @click="handleAccept">验收通过</el-button>
+              <el-button type="success" :loading="statusChanging" @click="handleAccept(true)">验收通过</el-button>
+              <el-button type="danger" :loading="statusChanging" @click="handleAccept(false)">驳回</el-button>
             </template>
 
             <!-- completed：终态 -->
@@ -133,6 +137,18 @@
             </template>
           </div>
         </div>
+      </el-card>
+
+      <!-- 成员列表卡片 -->
+      <el-card class="info-card" shadow="never">
+        <template #header>
+          <span class="card-title">项目成员</span>
+        </template>
+        <el-table v-if="project.members && project.members.length > 0" :data="project.members" stripe>
+          <el-table-column prop="userAccount" label="成员账号" min-width="160" />
+          <el-table-column prop="role" label="角色" width="120" />
+        </el-table>
+        <el-empty v-else description="暂无成员" :image-size="60" />
       </el-card>
 
       <!-- 附件卡片 -->
@@ -175,7 +191,38 @@
           </div>
         </div>
       </el-card>
+
+      <!-- 变更日志卡片 -->
+      <el-card class="info-card" shadow="never">
+        <template #header>
+          <span class="card-title">变更日志</span>
+        </template>
+        <el-timeline v-if="project.changeLogs && project.changeLogs.length > 0">
+          <el-timeline-item
+            v-for="log in project.changeLogs"
+            :key="log.id"
+            :timestamp="log.createdAt"
+            placement="top"
+            :color="changeLogColor(log.changeType)"
+          >
+            <div class="change-log-item">
+              <el-tag size="small" :type="changeLogTagType(log.changeType)" class="change-log-item__tag">
+                {{ changeLogTypeLabel(log.changeType) }}
+              </el-tag>
+              <span v-if="log.fieldName" class="change-log-item__field">{{ log.fieldName }}</span>
+              <span v-if="log.oldValue" class="change-log-item__detail">
+                {{ log.oldValue }}<template v-if="log.newValue"> → {{ log.newValue }}</template>
+              </span>
+              <span class="change-log-item__operator">{{ log.operatorAccount }}</span>
+            </div>
+          </el-timeline-item>
+        </el-timeline>
+        <el-empty v-else description="暂无变更记录" :image-size="60" />
+      </el-card>
     </template>
+
+    <!-- 结项报告文件选择（隐藏） -->
+    <input ref="completeFileInput" type="file" accept=".pdf,.jpg,.jpeg,.png" style="display:none" @change="onCompleteFileSelected" />
 
     <!-- 编辑项目弹窗 -->
     <el-dialog
@@ -254,6 +301,106 @@
         <el-button type="primary" :loading="editSubmitting" @click="handleEditSubmit">保存修改</el-button>
       </template>
     </el-dialog>
+
+    <!-- 变更申请弹窗 W6-4 -->
+    <el-dialog
+      v-model="changeDialogVisible"
+      title="申请项目变更"
+      width="700px"
+      :close-on-click-modal="false"
+      @closed="resetChangeForm"
+    >
+      <el-form ref="changeFormRef" :model="changeForm" label-width="140px">
+        <el-divider content-position="left">预算科目变更</el-divider>
+        <div class="budget-form-header">
+          <span class="budget-form-header__name">科目名称</span>
+          <span class="budget-form-header__amount">金额（元）</span>
+          <span class="budget-form-header__basis">测算依据</span>
+        </div>
+        <div
+          v-for="item in changeForm.budgetItems"
+          :key="item.category"
+          class="budget-form-row"
+        >
+          <span class="budget-item-name">{{ item.categoryLabel }}</span>
+          <el-input-number
+            v-model="item.amount"
+            :min="0"
+            :precision="2"
+            :controls="true"
+            style="width: 160px"
+          />
+          <el-input
+            v-model="item.basis"
+            placeholder="测算依据（可选）"
+            maxlength="500"
+            style="flex: 1"
+          />
+        </div>
+        <el-divider content-position="left">其他变更</el-divider>
+        <el-form-item label="结束日期">
+          <el-date-picker
+            v-model="changeForm.endDate"
+            type="date"
+            placeholder="不修改请留空"
+            style="width: 100%"
+            value-format="YYYY-MM-DD"
+          />
+        </el-form-item>
+        <el-form-item label="项目经理账号">
+          <el-input
+            v-model="changeForm.newManagerAccount"
+            placeholder="不修改请留空"
+            maxlength="100"
+          />
+        </el-form-item>
+        <el-form-item label="变更原因" prop="reason" required>
+          <el-input
+            v-model="changeForm.reason"
+            type="textarea"
+            :rows="3"
+            placeholder="请输入变更原因"
+            maxlength="500"
+            show-word-limit
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="changeDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="changeSubmitting" @click="handleChangeSubmit">
+          提交变更申请
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 变更审批弹窗 W6-4 -->
+    <el-dialog
+      v-model="changeApproveDialogVisible"
+      title="审批变更申请"
+      width="700px"
+    >
+      <el-descriptions v-if="project" :column="1" border>
+        <el-descriptions-item
+          v-for="log in project.changeLogs.filter(l => l.changeType === 'change_request')"
+          :key="log.id"
+          :label="log.fieldName || '变更原因'"
+        >
+          <template v-if="log.fieldName">
+            <span class="change-old-value">{{ log.oldValue }}</span>
+            <el-icon><ArrowRight /></el-icon>
+            <span class="change-new-value">{{ log.newValue }}</span>
+          </template>
+          <template v-else>
+            {{ log.oldValue }}
+          </template>
+        </el-descriptions-item>
+      </el-descriptions>
+      <template #footer>
+        <el-button @click="changeApproveDialogVisible = false">关闭</el-button>
+        <el-button type="danger" @click="handleChangeApprove(false)">驳回</el-button>
+        <el-button type="success" @click="handleChangeApprove(true)">通过</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -270,7 +417,7 @@ import { ref, reactive, onMounted, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
-import { ArrowLeft, Edit, Document } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, Edit, Document } from '@element-plus/icons-vue'
 import {
   GetProject,
   SuspendProject,
@@ -278,6 +425,9 @@ import {
   CompleteProject,
   AcceptProject,
   UpdateProject,
+  ApproveProject,
+  ApplyChangeRequest,
+  ApproveChangeRequest,
   type ProjectDetail,
   type BudgetItem,
   type ProjectAttachment,
@@ -300,6 +450,9 @@ const error = ref(false)
 const notFound = ref(false)
 /** 状态变更提交中 */
 const statusChanging = ref(false)
+
+/** 结项报告文件选择 input 引用 */
+const completeFileInput = ref<HTMLInputElement>()
 
 /** 项目 ID（从路由参数获取） */
 const projectId = computed(() => Number(route.params.project_id))
@@ -360,6 +513,38 @@ const editRules: FormRules = {
   ],
 }
 
+// ========== 变更申请弹窗 W6-4 ==========
+
+/** 变更申请弹窗是否可见 */
+const changeDialogVisible = ref(false)
+/** 变更申请提交中 */
+const changeSubmitting = ref(false)
+/** 变更申请表单引用 */
+const changeFormRef = ref<FormInstance>()
+
+/** 变更申请表单数据 */
+const changeForm = reactive({
+  budgetItems: [] as EditBudgetItem[],
+  endDate: '',
+  newManagerAccount: '',
+  reason: '',
+})
+
+// ========== 变更审批弹窗 W6-4 ==========
+
+/** 变更审批弹窗是否可见 */
+const changeApproveDialogVisible = ref(false)
+
+/** 是否存在待审批的变更申请（有 change_request 但无对应审批记录） */
+const hasPendingChange = computed(() => {
+  if (!project.value?.changeLogs) return false
+  const hasRequest = project.value.changeLogs.some((log) => log.changeType === 'change_request')
+  const hasApproved = project.value.changeLogs.some(
+    (log) => log.changeType === 'change_approve' || log.changeType === 'change_approve_reject'
+  )
+  return hasRequest && !hasApproved
+})
+
 // ========== 辅助函数 ==========
 
 /** 金额格式化（千分位 + 两位小数 + ￥符号） */
@@ -387,7 +572,7 @@ function budgetCategoryLabel(category: string): string {
 /** 状态 → el-tag type 映射 */
 function statusTagType(status: string): 'success' | 'warning' | 'info' | '' {
   const map: Record<string, 'success' | 'warning' | 'info' | ''> = {
-    pending_approval: '',
+    pending_approval: 'warning',
     active: 'success',
     suspended: 'warning',
     pending_acceptance: 'info',
@@ -416,6 +601,48 @@ function typeLabel(type: string): string {
     cooperative: '合作研发',
   }
   return map[type] || type
+}
+
+/** 变更类型 → 时间轴颜色 */
+function changeLogColor(changeType: string): string {
+  const map: Record<string, string> = {
+    approve: '#67C23A',
+    reject: '#F56C6C',
+    change_request: '#E6A23C',
+    change_approve: '#67C23A',
+    change_approve_reject: '#F56C6C',
+    accept: '#67C23A',
+    reject_acceptance: '#F56C6C',
+  }
+  return map[changeType] || '#909399'
+}
+
+/** 变更类型 → el-tag type 映射 */
+function changeLogTagType(changeType: string): 'success' | 'danger' | 'warning' | 'info' | '' {
+  const map: Record<string, 'success' | 'danger' | 'warning' | 'info' | ''> = {
+    approve: 'success',
+    reject: 'danger',
+    change_request: 'warning',
+    change_approve: 'success',
+    change_approve_reject: 'danger',
+    accept: 'success',
+    reject_acceptance: 'danger',
+  }
+  return map[changeType] || 'info'
+}
+
+/** 变更类型 → 中文标签 */
+function changeLogTypeLabel(changeType: string): string {
+  const map: Record<string, string> = {
+    approve: '审批通过',
+    reject: '审批驳回',
+    change_request: '变更申请',
+    change_approve: '变更审批通过',
+    change_approve_reject: '变更审批驳回',
+    accept: '验收通过',
+    reject_acceptance: '验收驳回',
+  }
+  return map[changeType] || changeType
 }
 
 // ========== 数据获取 ==========
@@ -503,13 +730,54 @@ async function handleResume(): Promise<void> {
   }
 }
 
-/** 申请结项 */
+/** 申请结项 — 确认后触发结项报告文件选择 */
 async function handleComplete(): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `确定要申请项目「${project.value?.name}」结项吗？提交后将等待验收。`,
+      `确定要申请项目「${project.value?.name}」结项吗？`,
       '结项确认',
       { confirmButtonText: '确认申请', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  // 触发隐藏文件选择 input
+  completeFileInput.value?.click()
+}
+
+/** 结项报告文件选择后回调 — 上传 FormData 并提交结项申请 */
+async function onCompleteFileSelected(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) {
+    ElMessage.warning('请选择结项报告文件')
+    return
+  }
+  statusChanging.value = true
+  const formData = new FormData()
+  formData.append('report_attachment', file)
+  try {
+    await CompleteProject(projectId.value, formData)
+    ElMessage.success('已申请结项，等待验收')
+    await fetchProject()
+  } catch {
+    // 错误已在拦截器中统一提示
+  } finally {
+    statusChanging.value = false
+    input.value = '' // 清除选择以便重复选择同一文件时触发 change 事件
+  }
+}
+
+/** 验收项目（通过或驳回） */
+async function handleAccept(accepted: boolean): Promise<void> {
+  const action = accepted ? '验收通过' : '驳回'
+  try {
+    await ElMessageBox.confirm(
+      accepted
+        ? `确定对项目「${project.value?.name}」验收通过吗？验收后项目将标记为已完成。`
+        : `确定要驳回项目「${project.value?.name}」吗？驳回后项目将回到进行中状态。`,
+      `${action}确认`,
+      { confirmButtonText: `确认${action}`, cancelButtonText: '取消', type: accepted ? 'success' : 'warning' }
     )
   } catch {
     return
@@ -517,8 +785,8 @@ async function handleComplete(): Promise<void> {
 
   statusChanging.value = true
   try {
-    await CompleteProject(projectId.value)
-    ElMessage.success('已申请结项，等待验收')
+    await AcceptProject(projectId.value, { accepted })
+    ElMessage.success(accepted ? '项目已验收通过' : '已驳回验收申请')
     await fetchProject()
   } catch {
     // 错误已在拦截器中统一提示
@@ -527,13 +795,14 @@ async function handleComplete(): Promise<void> {
   }
 }
 
-/** 验收通过 */
-async function handleAccept(): Promise<void> {
+/** 审批项目（通过或驳回） */
+async function handleApprove(approved: boolean): Promise<void> {
+  const action = approved ? '通过' : '驳回'
   try {
     await ElMessageBox.confirm(
-      `确定对项目「${project.value?.name}」验收通过吗？验收后项目将标记为已完成。`,
-      '验收确认',
-      { confirmButtonText: '确认验收', cancelButtonText: '取消', type: 'warning' }
+      `确定要${action}项目「${project.value?.name}」吗？`,
+      `${action}确认`,
+      { confirmButtonText: `确认${action}`, cancelButtonText: '取消', type: approved ? 'success' : 'warning' }
     )
   } catch {
     return
@@ -541,8 +810,8 @@ async function handleAccept(): Promise<void> {
 
   statusChanging.value = true
   try {
-    await AcceptProject(projectId.value)
-    ElMessage.success('项目已验收通过')
+    await ApproveProject(projectId.value, { approved })
+    ElMessage.success(approved ? '项目已审批通过' : '已驳回项目')
     await fetchProject()
   } catch {
     // 错误已在拦截器中统一提示
@@ -656,6 +925,120 @@ async function handleEditSubmit(): Promise<void> {
     // 错误已在拦截器中统一提示
   } finally {
     editSubmitting.value = false
+  }
+}
+
+// ========== 变更申请弹窗操作 W6-4 ==========
+
+/**
+ * 根据项目详情构建变更申请表单数据
+ *
+ * 将项目已存在的预算科目与固定 8 科目顺序合并，初始化变更表单
+ * @param p - 项目详情对象
+ */
+function buildChangeForm(p: ProjectDetail): void {
+  const existingMap = new Map<string, BudgetItem>()
+  for (const item of p.budgetItems) {
+    existingMap.set(item.category, item)
+  }
+  changeForm.budgetItems = BUDGET_CATEGORY_ORDER.map((cat) => {
+    const existing = existingMap.get(cat)
+    return {
+      category: cat,
+      categoryLabel: BUDGET_CATEGORY_MAP[cat],
+      amount: existing ? existing.amount : 0,
+      basis: existing ? existing.basis : '',
+    }
+  })
+  changeForm.endDate = ''
+  changeForm.newManagerAccount = ''
+  changeForm.reason = ''
+}
+
+/** 打开变更申请弹窗 */
+function openChangeDialog(): void {
+  if (!project.value) return
+  buildChangeForm(project.value)
+  changeDialogVisible.value = true
+}
+
+/** 重置变更申请表单 */
+function resetChangeForm(): void {
+  changeFormRef.value?.resetFields()
+}
+
+/** 提交变更申请 */
+async function handleChangeSubmit(): Promise<void> {
+  if (!changeForm.reason.trim()) {
+    ElMessage.warning('请输入变更原因')
+    return
+  }
+
+  // 构建变更请求，仅发送有差异的字段
+  const data: Record<string, unknown> = { reason: changeForm.reason }
+
+  // 检查预算变更
+  const newBudgetItems = changeForm.budgetItems
+    .filter((item) => item.amount > 0)
+    .map((item) => ({ category: item.category, amount: item.amount, basis: item.basis }))
+  const originalActive = project.value!.budgetItems.map((i) => ({ category: i.category, amount: i.amount, basis: i.basis }))
+  if (JSON.stringify(originalActive) !== JSON.stringify(newBudgetItems)) {
+    data.budgetItems = newBudgetItems
+  }
+
+  if (changeForm.endDate && changeForm.endDate !== project.value!.endDate) {
+    data.endDate = changeForm.endDate
+  }
+  if (changeForm.newManagerAccount.trim()) {
+    data.newManagerAccount = changeForm.newManagerAccount.trim()
+  }
+
+  if (Object.keys(data).length === 1) {
+    // 只有 reason，未检测到任何变更
+    ElMessage.warning('未检测到任何变更')
+    return
+  }
+
+  changeSubmitting.value = true
+  try {
+    await ApplyChangeRequest(projectId.value, data as { budgetItems?: BudgetItem[]; endDate?: string; newManagerAccount?: string; reason: string })
+    ElMessage.success('变更申请已提交')
+    changeDialogVisible.value = false
+    await fetchProject()
+  } catch {
+    // 错误已在拦截器中统一提示
+  } finally {
+    changeSubmitting.value = false
+  }
+}
+
+// ========== 变更审批弹窗操作 W6-4 ==========
+
+/** 打开变更审批弹窗 */
+function openChangeApproveDialog(): void {
+  changeApproveDialogVisible.value = true
+}
+
+/** 审批变更（通过或驳回） */
+async function handleChangeApprove(approved: boolean): Promise<void> {
+  const action = approved ? '通过' : '驳回'
+  try {
+    await ElMessageBox.confirm(
+      `确定要${action}此变更申请吗？`,
+      `变更审批${action}`,
+      { confirmButtonText: `确认${action}`, cancelButtonText: '取消', type: approved ? 'success' : 'warning' }
+    )
+  } catch {
+    return
+  }
+
+  try {
+    await ApproveChangeRequest(projectId.value, { approved })
+    ElMessage.success(approved ? '变更已审批通过' : '已驳回变更申请')
+    changeApproveDialogVisible.value = false
+    await fetchProject()
+  } catch {
+    // 错误已在拦截器中统一提示
   }
 }
 
@@ -841,5 +1224,44 @@ onMounted(() => {
 .detail-header__actions {
   display: flex;
   gap: 8px;
+}
+
+/* 变更日志 */
+.change-log-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.change-log-item__tag {
+  flex-shrink: 0;
+}
+
+.change-log-item__field {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.change-log-item__detail {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+}
+
+.change-log-item__operator {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+/* 变更审批对比 */
+.change-old-value {
+  color: var(--el-color-danger);
+  text-decoration: line-through;
+}
+
+.change-new-value {
+  color: var(--el-color-success);
+  font-weight: 600;
 }
 </style>

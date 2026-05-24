@@ -240,7 +240,7 @@ func TestStub_ListIntangibleAssets(t *testing.T) {
 // 需要 ProjectService 实例 + DB 事务，不再作为桩函数测试。
 // W5-5: UploadAttachment 已从桩函数重构为闭包注入模式，
 // 需要 ProjectService 实例 + uploadDir + maxSizeMB 参数，不再作为桩函数测试。
-func TestStub_ApproveProject(t *testing.T) {
-	callStubAndAssert(t, "ApproveProject", ApproveProject(nil))
-}
-func TestStub_ChangeProject(t *testing.T) { callStubAndAssert(t, "ChangeProject", ChangeProject(nil)) }
+// W6-1: ApproveProject 已从桩函数重构为闭包注入模式，
+// 需要 ProjectService 实例 + DB 事务，完整测试见 project_test.go。
+// W6-2: ChangeProject / ChangeApproveProject 已从桩函数重构为闭包注入模式，
+// 需要 ProjectService 实例 + DB 事务，完整测试见 project_test.go。

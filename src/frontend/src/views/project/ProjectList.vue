@@ -18,6 +18,7 @@
         </el-input>
         <el-select v-model="filterStatus" placeholder="全部状态" clearable style="width: 140px" @change="handleSearch">
           <el-option label="全部" value="" />
+          <el-option label="待审批" value="pending_approval" />
           <el-option label="活跃" value="active" />
           <el-option label="暂停" value="suspended" />
           <el-option label="待验收" value="pending_acceptance" />
@@ -307,7 +308,7 @@ function formatMoney(value: number): string {
 /** 状态 → el-tag type 映射 */
 function statusTagType(status: string): 'success' | 'warning' | 'info' | '' {
   const map: Record<string, 'success' | 'warning' | 'info' | ''> = {
-    pending_approval: '',
+    pending_approval: 'warning',
     active: 'success',
     suspended: 'warning',
     pending_acceptance: 'info',

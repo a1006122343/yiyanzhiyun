@@ -67,6 +67,10 @@ export interface ProjectDetail {
   budgetItems: BudgetItem[]
   /** 附件列表 */
   attachments: ProjectAttachment[]
+  /** 成员列表 */
+  members: ProjectMember[]
+  /** 变更日志列表 */
+  changeLogs: ProjectChangeLog[]
   /** 创建时间 */
   createdAt: string
 }
@@ -136,6 +140,40 @@ export interface ProjectAttachment {
   createdAt: string
 }
 
+/** 项目成员 */
+export interface ProjectMember {
+  /** 成员 ID */
+  id: number
+  /** 所属项目 ID */
+  projectId: number
+  /** 成员账号 */
+  userAccount: string
+  /** 角色 */
+  role: string
+  /** 创建时间 */
+  createdAt: string
+}
+
+/** 项目变更日志 */
+export interface ProjectChangeLog {
+  /** 日志 ID */
+  id: number
+  /** 所属项目 ID */
+  projectId: number
+  /** 变更类型（approve / reject / change_request / change_approve / change_approve_reject / accept / reject_acceptance） */
+  changeType: string
+  /** 变更字段名 */
+  fieldName?: string
+  /** 旧值 */
+  oldValue?: string
+  /** 新值 */
+  newValue?: string
+  /** 操作人账号 */
+  operatorAccount: string
+  /** 创建时间 */
+  createdAt: string
+}
+
 /**
  * 分页查询项目列表
  * @param params - 分页及筛选参数（page、pageSize、status、type、keyword）
@@ -192,21 +230,64 @@ export function ResumeProject(projectId: number): Promise<ProjectDetail> {
 }
 
 /**
- * 申请结项
+ * 申请结项（上传结项报告及附件）
+ *
+ * 使用 FormData 直接通过 axios 实例发送 multipart/form-data 请求
  * @param projectId - 项目主键 ID
+ * @param formData - 包含 report_attachment 和可选 supporting_attachments 的 FormData
  * @returns 更新后的项目详情
  */
-export function CompleteProject(projectId: number): Promise<ProjectDetail> {
-  return put<ProjectDetail>(`/projects/${projectId}/complete`)
+export function CompleteProject(projectId: number, formData: FormData): Promise<ProjectDetail> {
+  return axiosInstance.put(`/projects/${projectId}/apply-complete`, formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  }) as unknown as Promise<ProjectDetail>
 }
 
 /**
- * 验收通过
+ * 验收项目（通过或驳回）
  * @param projectId - 项目主键 ID
+ * @param data - 验收结果（accepted 为 true 则通过，false 则驳回回到 active；comment 为可选意见）
  * @returns 更新后的项目详情
  */
-export function AcceptProject(projectId: number): Promise<ProjectDetail> {
-  return put<ProjectDetail>(`/projects/${projectId}/accept`)
+export function AcceptProject(projectId: number, data: {accepted: boolean; comment?: string}): Promise<ProjectDetail> {
+  return put<ProjectDetail>(`/projects/${projectId}/accept`, data)
+}
+
+/**
+ * 审批项目（通过或驳回）
+ * @param projectId - 项目主键 ID
+ * @param data - 审批结果（approved 为 true 则通过进入 active，false 则驳回；comment 为可选意见）
+ * @returns 更新后的项目详情
+ */
+export function ApproveProject(projectId: number, data: {approved: boolean; comment?: string}): Promise<ProjectDetail> {
+  return put<ProjectDetail>(`/projects/${projectId}/approve`, data)
+}
+
+/**
+ * 申请项目变更
+ *
+ * 可提交预算科目、结束日期、项目经理的变更，后端比较差异后生效
+ * @param projectId - 项目主键 ID
+ * @param data - 变更内容（reason 必填；budgetItems、endDate、newManagerAccount 可选，仅发送有变动的字段）
+ * @returns 更新后的项目详情
+ */
+export function ApplyChangeRequest(projectId: number, data: {
+  budgetItems?: BudgetItem[]
+  endDate?: string
+  newManagerAccount?: string
+  reason: string
+}): Promise<ProjectDetail> {
+  return put<ProjectDetail>(`/projects/${projectId}/change-request`, data)
+}
+
+/**
+ * 审批变更申请（通过或驳回）
+ * @param projectId - 项目主键 ID
+ * @param data - 审批结果（approved 为 true 则通过生效变更，false 则驳回复原；comment 为可选意见）
+ * @returns 更新后的项目详情
+ */
+export function ApproveChangeRequest(projectId: number, data: {approved: boolean; comment?: string}): Promise<ProjectDetail> {
+  return put<ProjectDetail>(`/projects/${projectId}/change-approve`, data)
 }
 
 /**

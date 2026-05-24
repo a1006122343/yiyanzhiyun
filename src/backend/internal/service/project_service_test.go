@@ -12,6 +12,8 @@ package service
 
 import (
 	"errors"
+	"mime/multipart"
+	"os"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -40,10 +42,14 @@ func setupProjectServiceDB(t *testing.T) (*gorm.DB, func()) {
 		t.Fatalf("创建内存 SQLite 失败: %v", err)
 	}
 
-	// 自动迁移项目相关表（W5-5: 增加 project_attachment）
-	if err := gormDB.AutoMigrate(&model.Project{}, &model.ProjectBudget{}, &model.ProjectAttachment{}); err != nil {
+	// 自动迁移项目相关表（W6-1: 增加 project_change_log, project_member）
+	if err := gormDB.AutoMigrate(&model.Project{}, &model.ProjectBudget{}, &model.ProjectAttachment{}, &model.ProjectChangeLog{}, &model.ProjectMember{}); err != nil {
 		t.Fatalf("AutoMigrate 失败: %v", err)
 	}
+
+	// SQLite 中创建唯一索引以支持 UpsertManager 的 ON CONFLICT 子句
+	// MySQL 中此索引由 migration 脚本创建，此处模拟生产环境行为
+	gormDB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_project_member_role ON project_member(project_id, role)")
 
 	cleanup := func() {
 		sqlDB, _ := gormDB.DB()
@@ -92,15 +98,17 @@ func validCreateRequest(code string) CreateProjectRequest {
 func seedProject(t *testing.T, db *gorm.DB, svc *ProjectService, code string, status string) uint64 {
 	t.Helper()
 	req := validCreateRequest(code)
-	if status != "" {
-		// 覆盖状态需在创建后手动修改（CreateProject 固定为 active）
-	}
 	resp, err := svc.CreateProject(t.Context(), db, "test-operator", req)
 	require.NoError(t, err, "seedProject 创建失败")
 	require.NotNil(t, resp)
 
-	if status != "" && status != model.ProjectStatusActive {
-		// 直接通过 GORM 修改状态（绕过 service 层校验）
+	// CreateProject 初始状态为 pending_approval，默认目标状态为 active
+	if status == "" {
+		status = model.ProjectStatusActive
+	}
+
+	// 直接通过 GORM 修改状态至目标状态（绕过 service 层校验）
+	if status != model.ProjectStatusPendingApproval {
 		err := db.Model(&model.Project{}).Where("project_id = ?", resp.ProjectID).
 			Update("status", status).Error
 		require.NoError(t, err, "seedProject 修改状态失败")
@@ -116,7 +124,7 @@ func seedProject(t *testing.T, db *gorm.DB, svc *ProjectService, code string, st
 //
 //	P1: type 有效 → startDate 合法 → endDate 合法 → endDate.After(startDate) →
 //	    budgetItems 非空 → category 有效 → amount >= 0 → hasPositive → code 不重复 →
-//	    Create 成功 → BatchCreate 成功 → 返回响应
+//	    Create 成功（初始状态 pending_approval）→ BatchCreate 成功 → 返回响应
 //	P2: type 无效 → ErrInvalidProjectType
 //	P3: startDate 格式错误 → ErrInvalidDates
 //	P4: endDate 格式错误 → ErrInvalidDates
@@ -369,7 +377,7 @@ func TestCreateProject(t *testing.T) {
 				assert.Equal(t, tt.req.Type, resp.Type)
 				assert.Equal(t, tt.req.StartDate, resp.StartDate)
 				assert.Equal(t, tt.req.EndDate, resp.EndDate)
-				assert.Equal(t, model.ProjectStatusActive, resp.Status)
+				assert.Equal(t, model.ProjectStatusPendingApproval, resp.Status)
 				assert.Equal(t, float64(0), resp.UsedBudget)
 
 				// 验证预算总额
@@ -715,6 +723,62 @@ func TestGetProject(t *testing.T) {
 		assert.Error(t, err)
 		assert.Nil(t, resp)
 		assert.True(t, errors.Is(err, ErrProjectNotFound), "应返回 ErrProjectNotFound")
+	})
+
+	t.Run("TC-G03-有成员的详情", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-G03MEM", "")
+
+		// 手动插入成员
+		db.Create(&model.ProjectMember{
+			ProjectID:   projectID,
+			UserAccount: "user001",
+			Role:        "member",
+		})
+		db.Create(&model.ProjectMember{
+			ProjectID:   projectID,
+			UserAccount: "user002",
+			Role:        "manager",
+		})
+
+		resp, err := svc.GetProject(t.Context(), db, projectID)
+		assert.NoError(t, err)
+		require.NotNil(t, resp)
+
+		assert.Len(t, resp.Members, 2)
+		assert.Len(t, resp.ChangeLogs, 0)
+	})
+
+	t.Run("TC-G04-有变更日志的详情", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-G04LOG", "")
+
+		// 手动插入变更日志
+		comment := "审批通过"
+		db.Create(&model.ProjectChangeLog{
+			ProjectID:       projectID,
+			ChangeType:      "approve",
+			OldValue:        &comment,
+			OperatorAccount: "admin-001",
+		})
+		comment2 := "预算调整"
+		db.Create(&model.ProjectChangeLog{
+			ProjectID:       projectID,
+			ChangeType:      "change_request",
+			OldValue:        &comment2,
+			OperatorAccount: "operator-001",
+		})
+
+		resp, err := svc.GetProject(t.Context(), db, projectID)
+		assert.NoError(t, err)
+		require.NotNil(t, resp)
+
+		assert.Len(t, resp.ChangeLogs, 2)
+		assert.Len(t, resp.Members, 0)
 	})
 }
 
@@ -1127,6 +1191,20 @@ func TestCreateProjectDBErrors(t *testing.T) {
 		assert.Error(t, err, "应返回 DB 错误")
 		assert.Nil(t, resp)
 	})
+
+	// TC-CE03: 删除预算表使 BatchCreate 失败
+	t.Run("TC-CE03-BatchCreate预算表丢失", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		db.Exec("DROP TABLE project_budget")
+
+		req := validCreateRequest("PRJ-CE03")
+		resp, err := svc.CreateProject(t.Context(), db, "test-operator", req)
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectCodeDuplicate), "不应是业务错误")
+	})
 }
 
 // =============================================================================
@@ -1170,6 +1248,36 @@ func TestGetProjectDBErrors(t *testing.T) {
 		// Drop project_budget table to trigger FindByProjectID error
 		// while FindByID succeeds (project table still exists)
 		db.Exec("DROP TABLE project_budget")
+
+		resp, err := svc.GetProject(t.Context(), db, projectID)
+		assert.Error(t, err, "DB error expected")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "should not be ErrProjectNotFound")
+	})
+
+	t.Run("TC-GE03-FindByProjectID-member表丢失", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-GE03", "")
+
+		// 删除 project_member 表触发成员查询失败
+		db.Exec("DROP TABLE project_member")
+
+		resp, err := svc.GetProject(t.Context(), db, projectID)
+		assert.Error(t, err, "DB error expected")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "should not be ErrProjectNotFound")
+	})
+
+	t.Run("TC-GE04-FindByProjectID-changeLog表丢失", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-GE04", "")
+
+		// 删除 project_change_log 表触发变更日志查询失败
+		db.Exec("DROP TABLE project_change_log")
 
 		resp, err := svc.GetProject(t.Context(), db, projectID)
 		assert.Error(t, err, "DB error expected")
@@ -1256,6 +1364,24 @@ func TestUpdateProjectDBErrors(t *testing.T) {
 		assert.Error(t, err, "DB error expected")
 		assert.Nil(t, resp)
 	})
+
+	// TC-UE05: 更新基础字段后Updates失败（关闭DB使后续操作失败）
+	t.Run("TC-UE05-更新基础字段DB错误", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-UE05UPD", model.ProjectStatusActive)
+
+		sqlDB, _ := db.DB()
+		sqlDB.Close()
+
+		resp, err := svc.UpdateProject(t.Context(), db, projectID, UpdateProjectRequest{
+			Name: projectStrPtr("关闭DB后更新"),
+		})
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+	})
 }
 
 // =============================================================================
@@ -1291,7 +1417,7 @@ func TestMapProjectServiceError(t *testing.T) {
 //	P3: from="pending_approval"                   → to=="active"? T→true, F→false
 //	P4: from="active"                             → to=="suspended"|"pending_acceptance"? T→true, F→false
 //	P5: from="suspended"                          → to=="active"? T→true, F→false
-//	P6: from="pending_acceptance"                 → to=="completed"? T→true, F→false
+//	P6: from="pending_acceptance"                 → to=="completed"|"active"? T→true, F→false
 //	P7: from=unknown                              → return false（default）
 //
 // 测试用例表：
@@ -1307,7 +1433,7 @@ func TestMapProjectServiceError(t *testing.T) {
 // | TC-ST07  | suspended→active 合法                   | P5-合法分支                   | suspended                | active                   | true |
 // | TC-ST08  | suspended→pending_acceptance 非法       | P5-非法分支                   | suspended                | pending_acceptance       | false |
 // | TC-ST09  | pending_acceptance→completed 合法       | P6-合法分支                   | pending_acceptance       | completed                | true |
-// | TC-ST10  | pending_acceptance→active 非法          | P6-非法分支                   | pending_acceptance       | active                   | false |
+// | TC-ST10  | pending_acceptance→active 合法（验收驳回）| P6-合法分支2                  | pending_acceptance       | active                   | true  |
 // | TC-ST11  | completed→任意终态拒绝                  | P1-终态拒绝                   | completed                | active                   | false |
 // | TC-ST12  | completed→自身被P1拦截                  | P1-终态拒绝(优先级>P2)        | completed                | completed                | false |
 // | TC-ST13  | pending_approval 幂等                   | P2-幂等                       | pending_approval         | pending_approval         | true |
@@ -1341,7 +1467,7 @@ func TestIsValidProjectStatusTransition(t *testing.T) {
 		{"TC-ST05-active→completed 非法", model.ProjectStatusActive, model.ProjectStatusCompleted, false},
 		{"TC-ST06-active→pending_approval 非法", model.ProjectStatusActive, model.ProjectStatusPendingApproval, false},
 		{"TC-ST08-suspended→pending_acceptance 非法", model.ProjectStatusSuspended, model.ProjectStatusPendingAcceptance, false},
-		{"TC-ST10-pending_acceptance→active 非法", model.ProjectStatusPendingAcceptance, model.ProjectStatusActive, false},
+		{"TC-ST10-pending_acceptance→active 合法（验收驳回）", model.ProjectStatusPendingAcceptance, model.ProjectStatusActive, true},
 		// --- 终态 completed ---
 		{"TC-ST11-completed→active 终态拒绝", model.ProjectStatusCompleted, model.ProjectStatusActive, false},
 		{"TC-ST12-completed→自身被P1拦截", model.ProjectStatusCompleted, model.ProjectStatusCompleted, false},
@@ -1486,6 +1612,24 @@ func TestTransitionStatus(t *testing.T) {
 			targetStatus: model.ProjectStatusSuspended,
 			wantErr:      true,
 		},
+		{
+			name:         "TC-TS12-幂等pending_acceptance",
+			seedStatus:   model.ProjectStatusPendingAcceptance,
+			targetStatus: model.ProjectStatusPendingAcceptance,
+			wantStatus:   model.ProjectStatusPendingAcceptance,
+		},
+		{
+			name:         "TC-TS13-幂等pending_approval",
+			seedStatus:   model.ProjectStatusPendingApproval,
+			targetStatus: model.ProjectStatusPendingApproval,
+			wantStatus:   model.ProjectStatusPendingApproval,
+		},
+		{
+			name:         "TC-TS14-幂等completed",
+			seedStatus:   model.ProjectStatusCompleted,
+			targetStatus: model.ProjectStatusCompleted,
+			wantStatus:   model.ProjectStatusCompleted,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1580,6 +1724,23 @@ func TestUpdateStatusAtomicConcurrentConflict(t *testing.T) {
 		db.Where("project_id = ?", projectID).First(&project)
 		assert.Equal(t, model.ProjectStatusActive, project.Status)
 	})
+
+	// TC-TS15: UpdateStatusAtomic执行失败（删除project表）
+	t.Run("TC-TS15-UpdateStatusAtomic表丢失", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-TS15TBL", model.ProjectStatusActive)
+
+		// 删除project表使 UpdateStatusAtomic 失败
+		db.Exec("DROP TABLE project")
+
+		resp, err := svc.transitionStatus(t.Context(), db, projectID, model.ProjectStatusSuspended)
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrInvalidStateTransition), "不应是业务错误")
+	})
 }
 
 // =============================================================================
@@ -1652,7 +1813,7 @@ func TestSuspendProject(t *testing.T) {
 // |----------|----------------------|----------------------|-----------------------------|
 // | TC-RP01  | 从suspended恢复       | suspended            | 成功,status=active          |
 // | TC-RP02  | 从active幂等          | active               | 成功(幂等)                   |
-// | TC-RP03  | 从pending_acceptance非法| pending_acceptance  | ErrInvalidStateTransition   |
+// | TC-RP03  | 从pending_acceptance恢复 | pending_acceptance  | 成功,status=active          |
 // | TC-RP04  | 项目不存在             | N/A                  | ErrProjectNotFound          |
 
 func TestResumeProject(t *testing.T) {
@@ -1668,7 +1829,7 @@ func TestResumeProject(t *testing.T) {
 	}{
 		{"TC-RP01-从suspended恢复", model.ProjectStatusSuspended, false, false, nil, model.ProjectStatusActive},
 		{"TC-RP02-从active幂等", model.ProjectStatusActive, false, false, nil, model.ProjectStatusActive},
-		{"TC-RP03-从pending_acceptance非法", model.ProjectStatusPendingAcceptance, false, true, ErrInvalidStateTransition, ""},
+		{"TC-RP03-从pending_acceptance恢复为active", model.ProjectStatusPendingAcceptance, false, false, nil, model.ProjectStatusActive},
 		{"TC-RP04-项目不存在", "", true, true, ErrProjectNotFound, ""},
 	}
 
@@ -1711,7 +1872,7 @@ func TestResumeProject(t *testing.T) {
 // | 编号     | 名称                  | 初始状态              | 预期结果                          |
 // |----------|----------------------|----------------------|----------------------------------|
 // | TC-AC01  | 从active申请结项       | active               | 成功,status=pending_acceptance   |
-// | TC-AC02  | 从pending_acceptance幂等| pending_acceptance  | 成功(幂等)                        |
+// | TC-AC02  | 从pending_acceptance非法 | pending_acceptance  | ErrInvalidStateTransition        |
 // | TC-AC03  | 从suspended非法        | suspended            | ErrInvalidStateTransition        |
 // | TC-AC04  | 项目不存在             | N/A                  | ErrProjectNotFound               |
 
@@ -1727,7 +1888,7 @@ func TestApplyComplete(t *testing.T) {
 		wantStatus  string
 	}{
 		{"TC-AC01-从active申请结项", model.ProjectStatusActive, false, false, nil, model.ProjectStatusPendingAcceptance},
-		{"TC-AC02-从pending_acceptance幂等", model.ProjectStatusPendingAcceptance, false, false, nil, model.ProjectStatusPendingAcceptance},
+		{"TC-AC02-从pending_acceptance非法", model.ProjectStatusPendingAcceptance, false, true, ErrInvalidStateTransition, ""},
 		{"TC-AC03-从suspended非法", model.ProjectStatusSuspended, false, true, ErrInvalidStateTransition, ""},
 		{"TC-AC04-项目不存在", "", true, true, ErrProjectNotFound, ""},
 	}
@@ -1744,7 +1905,7 @@ func TestApplyComplete(t *testing.T) {
 				projectID = 99999
 			}
 
-			resp, err := svc.ApplyComplete(t.Context(), db, projectID)
+			resp, err := svc.ApplyComplete(t.Context(), db, projectID, nil, "", 0)
 
 			if tt.wantErr {
 				assert.Error(t, err)
@@ -1760,6 +1921,148 @@ func TestApplyComplete(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("TC-AC05-带文件上传的结项", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-AC05FILE", model.ProjectStatusActive)
+		uploadDir := t.TempDir()
+
+		fh, cleanupFile := createTestFileHeader(t, "report.pdf", "application/pdf",
+			[]byte("%PDF-1.4 fake pdf content for testing"))
+		defer cleanupFile()
+		files := []*multipart.FileHeader{fh}
+
+		resp, err := svc.ApplyComplete(t.Context(), db, projectID, files, uploadDir, 10)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, model.ProjectStatusPendingAcceptance, resp.Status)
+
+		// 验证附件记录已写入数据库
+		var attCount int64
+		db.Model(&model.ProjectAttachment{}).Where("project_id = ?", projectID).Count(&attCount)
+		assert.Equal(t, int64(1), attCount)
+	})
+
+	t.Run("TC-AC06-MIME类型校验失败", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-AC06MIME", model.ProjectStatusActive)
+		uploadDir := t.TempDir()
+
+		fh, cleanupFile := createTestFileHeader(t, "notes.txt", "text/plain",
+			[]byte("plain text content"))
+		defer cleanupFile()
+		files := []*multipart.FileHeader{fh}
+
+		resp, err := svc.ApplyComplete(t.Context(), db, projectID, files, uploadDir, 10)
+		assert.Error(t, err)
+		assert.Nil(t, resp)
+		assert.True(t, errors.Is(err, ErrInvalidFileType), "应为 ErrInvalidFileType，实际: %v", err)
+	})
+
+	t.Run("TC-AC07-文件大小超限", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-AC07SIZE", model.ProjectStatusActive)
+		uploadDir := t.TempDir()
+
+		// 构造 1.5MB 大文件，maxSizeMB=1 触发超限
+		largeContent := make([]byte, 1500000)
+		for i := range largeContent {
+			largeContent[i] = byte('A')
+		}
+		fh, cleanupFile := createTestFileHeader(t, "large.pdf", "application/pdf", largeContent)
+		defer cleanupFile()
+		files := []*multipart.FileHeader{fh}
+
+		resp, err := svc.ApplyComplete(t.Context(), db, projectID, files, uploadDir, 1)
+		assert.Error(t, err)
+		assert.Nil(t, resp)
+		assert.True(t, errors.Is(err, ErrFileSizeExceeded), "应为 ErrFileSizeExceeded，实际: %v", err)
+	})
+
+	t.Run("TC-AC08-项目不存在带文件", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		uploadDir := t.TempDir()
+		fh, cleanupFile := createTestFileHeader(t, "report.pdf", "application/pdf",
+			[]byte("%PDF-1.4 fake content"))
+		defer cleanupFile()
+		files := []*multipart.FileHeader{fh}
+
+		resp, err := svc.ApplyComplete(t.Context(), db, 99999, files, uploadDir, 10)
+		assert.Error(t, err)
+		assert.Nil(t, resp)
+		assert.True(t, errors.Is(err, ErrProjectNotFound), "应为 ErrProjectNotFound，实际: %v", err)
+	})
+
+	t.Run("TC-AC09-DB错误(无文件)", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-AC09DBE", model.ProjectStatusActive)
+
+		sqlDB, _ := db.DB()
+		sqlDB.Close()
+
+		resp, err := svc.ApplyComplete(t.Context(), db, projectID, nil, "", 0)
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrInvalidStateTransition), "不应是业务错误")
+	})
+
+	t.Run("TC-AC10-附件表丢失导致Create失败", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-AC10ATT", model.ProjectStatusActive)
+		uploadDir := t.TempDir()
+
+		// 提前删除附件表，触发 attachmentRepo.Create 失败
+		db.Exec("DROP TABLE project_attachment")
+
+		fh, cleanupFile := createTestFileHeader(t, "report.pdf", "application/pdf",
+			[]byte("%PDF-1.4 content"))
+		defer cleanupFile()
+		files := []*multipart.FileHeader{fh}
+
+		resp, err := svc.ApplyComplete(t.Context(), db, projectID, files, uploadDir, 10)
+		assert.Error(t, err, "DB error expected")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "should not be ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrInvalidFileType), "should not be ErrInvalidFileType")
+	})
+
+	t.Run("TC-AC11-MkdirAll失败(文件作目录)", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-AC11MKD", model.ProjectStatusActive)
+
+		// 创建一个普通文件作为 uploadDir，使 MkdirAll 失败
+		tmpFile, err := os.CreateTemp("", "blockfile-*")
+		require.NoError(t, err)
+		tmpFile.Close()
+		defer os.Remove(tmpFile.Name())
+
+		fh, cleanupFile := createTestFileHeader(t, "report.pdf", "application/pdf",
+			[]byte("%PDF-1.4 content"))
+		defer cleanupFile()
+		files := []*multipart.FileHeader{fh}
+
+		// uploadDir 是一个文件而不是目录，MkdirAll 将失败
+		resp, err := svc.ApplyComplete(t.Context(), db, projectID, files, tmpFile.Name(), 10)
+		assert.Error(t, err, "应返回文件系统错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "should not be ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrInvalidFileType), "should not be ErrInvalidFileType")
+	})
 }
 
 // =============================================================================
@@ -1772,7 +2075,7 @@ func TestApplyComplete(t *testing.T) {
 // |----------|------------------------------|----------------------|-----------------------------|
 // | TC-AP01  | 从pending_acceptance验收       | pending_acceptance   | 成功,status=completed       |
 // | TC-AP02  | 从active非法                  | active               | ErrInvalidStateTransition   |
-// | TC-AP03  | 从completed幂等（已验收重复）    | completed            | 成功(幂等)                   |
+// | TC-AP03  | 从completed非法                 | completed            | ErrInvalidStateTransition   |
 // | TC-AP04  | 项目不存在                     | N/A                  | ErrProjectNotFound          |
 
 func TestAcceptProject(t *testing.T) {
@@ -1782,14 +2085,17 @@ func TestAcceptProject(t *testing.T) {
 		name        string
 		seedStatus  string
 		skipSeed    bool
+		accepted    bool
+		comment     string
 		wantErr     bool
 		wantErrType error
 		wantStatus  string
 	}{
-		{"TC-AP01-从pending_acceptance验收", model.ProjectStatusPendingAcceptance, false, false, nil, model.ProjectStatusCompleted},
-		{"TC-AP02-从active非法", model.ProjectStatusActive, false, true, ErrInvalidStateTransition, ""},
-		{"TC-AP03-从completed幂等（已验收项目重复验收）", model.ProjectStatusCompleted, false, false, nil, model.ProjectStatusCompleted},
-		{"TC-AP04-项目不存在", "", true, true, ErrProjectNotFound, ""},
+		{"TC-AP01-从pending_acceptance验收通过", model.ProjectStatusPendingAcceptance, false, true, "", false, nil, model.ProjectStatusCompleted},
+		{"TC-AP02-从active非法", model.ProjectStatusActive, false, true, "", true, ErrInvalidStateTransition, ""},
+		{"TC-AP03-从completed非法", model.ProjectStatusCompleted, false, true, "", true, ErrInvalidStateTransition, ""},
+		{"TC-AP04-项目不存在", "", true, true, "", true, ErrProjectNotFound, ""},
+		{"TC-AP05-从pending_acceptance驳回", model.ProjectStatusPendingAcceptance, false, false, "需补充材料", false, nil, model.ProjectStatusActive},
 	}
 
 	for _, tt := range tests {
@@ -1804,7 +2110,7 @@ func TestAcceptProject(t *testing.T) {
 				projectID = 99999
 			}
 
-			resp, err := svc.AcceptProject(t.Context(), db, projectID)
+			resp, err := svc.AcceptProject(t.Context(), db, projectID, tt.accepted, tt.comment)
 
 			if tt.wantErr {
 				assert.Error(t, err)
@@ -1820,9 +2126,791 @@ func TestAcceptProject(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("TC-AP06-验收通过DB错误-CAS阶段", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-AP06ACP", model.ProjectStatusPendingAcceptance)
+
+		sqlDB, _ := db.DB()
+		sqlDB.Close()
+
+		resp, err := svc.AcceptProject(t.Context(), db, projectID, true, "通过验收")
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrInvalidStateTransition), "不应是业务错误")
+	})
+
+	t.Run("TC-AP07-验收驳回DB错误-CAS阶段", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-AP07REJ", model.ProjectStatusPendingAcceptance)
+
+		sqlDB, _ := db.DB()
+		sqlDB.Close()
+
+		resp, err := svc.AcceptProject(t.Context(), db, projectID, false, "驳回验收")
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrInvalidStateTransition), "不应是业务错误")
+	})
+
+	t.Run("TC-AP08-验收通过ChangeLog创建失败", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-AP08CLG", model.ProjectStatusPendingAcceptance)
+
+		// 删除变更日志表，触发 accepts 日志创建失败（CAS 仍会成功）
+		db.Exec("DROP TABLE project_change_log")
+
+		resp, err := svc.AcceptProject(t.Context(), db, projectID, true, "通过验收")
+		assert.Error(t, err, "应返回 DB 错误（日志表不存在）")
+		assert.Nil(t, resp)
+	})
+
+	t.Run("TC-AP09-验收驳回ChangeLog创建失败", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-AP09CLG", model.ProjectStatusPendingAcceptance)
+
+		// 删除变更日志表，触发驳回日志创建失败
+		db.Exec("DROP TABLE project_change_log")
+
+		resp, err := svc.AcceptProject(t.Context(), db, projectID, false, "驳回验收")
+		assert.Error(t, err, "应返回 DB 错误（日志表不存在）")
+		assert.Nil(t, resp)
+	})
 }
 
-// ==================== 测试辅助函数 ====================
+// =============================================================================
+// TestApproveProject — 审批项目
+// =============================================================================
+//
+// 控制流图（CFG）：
+//
+//	P1: FindByID成功 → status==pending_approval → approved=true → CAS更新成功 →
+//	    创建approve change_log → 重查成功 → 返回（Members+ChangeLogs）
+//	P2: FindByID成功 → status==pending_approval → approved=false → 创建reject change_log → 重查成功 → 返回
+//	P3: FindByID→ErrRecordNotFound → ErrProjectNotFound
+//	P4: FindByID成功 → status!=pending_approval → ErrInvalidStateTransition
+//	P5: FindByID→其他DB错误 → error传递
+//	P6: CAS更新失败 → error
+//	P7: CAS rows=0 → ErrInvalidStateTransition
+//
+// 测试用例表：
+//
+// | 编号      | 名称                       | seedStatus             | approved | 预期结果                       |
+// |-----------|--------------------------|------------------------|----------|-------------------------------|
+// | TC-APV01  | 审批通过 pending_approval→active | pending_approval | true     | 成功,status=active            |
+// | TC-APV02  | 审批驳回(保持pending_approval)   | pending_approval | false    | 成功,status=pending_approval  |
+// | TC-APV03  | 从active审批非法              | active                 | true     | ErrInvalidStateTransition     |
+// | TC-APV04  | 项目不存在                    | N/A                    | true     | ErrProjectNotFound            |
+
+func TestApproveProject(t *testing.T) {
+	svc := newTestProjectService()
+
+	tests := []struct {
+		name        string
+		seedStatus  string
+		skipSeed    bool
+		approved    bool
+		comment     string
+		wantErr     bool
+		wantErrType error
+		wantStatus  string
+	}{
+		{"TC-APV01-审批通过", model.ProjectStatusPendingApproval, false, true, "审批通过，同意立项", false, nil, model.ProjectStatusActive},
+		{"TC-APV02-审批驳回", model.ProjectStatusPendingApproval, false, false, "预算需调整", false, nil, model.ProjectStatusPendingApproval},
+		{"TC-APV03-从active审批非法", model.ProjectStatusActive, false, true, "重复审批", true, ErrInvalidStateTransition, ""},
+		{"TC-APV04-项目不存在", "", true, true, "", true, ErrProjectNotFound, ""},
+		{"TC-APV05-从suspended审批非法", model.ProjectStatusSuspended, false, true, "暂停中不可审批", true, ErrInvalidStateTransition, ""},
+		{"TC-APV06-从completed审批非法", model.ProjectStatusCompleted, false, true, "已完成不可审批", true, ErrInvalidStateTransition, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, cleanup := setupProjectServiceDB(t)
+			defer cleanup()
+
+			var projectID uint64
+			if !tt.skipSeed {
+				projectID = seedProject(t, db, svc, "PRJ-APV-"+tt.name[:min(15, len(tt.name))], tt.seedStatus)
+			} else {
+				projectID = 99999
+			}
+
+			resp, err := svc.ApproveProject(t.Context(), db, projectID,
+				tt.approved, tt.comment, "operator-001")
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, resp)
+				if tt.wantErrType != nil {
+					assert.True(t, errors.Is(err, tt.wantErrType),
+						"错误应为 %v 类型，实际: %v", tt.wantErrType, err)
+				}
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, resp)
+				assert.Equal(t, tt.wantStatus, resp.Status)
+				// 验证 ChangeLogs 非 nil
+				assert.NotNil(t, resp.ChangeLogs)
+			}
+		})
+	}
+
+	t.Run("TC-APV07-审批通过DB错误-CAS阶段", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-APV07DB", model.ProjectStatusPendingApproval)
+
+		sqlDB, _ := db.DB()
+		sqlDB.Close()
+
+		resp, err := svc.ApproveProject(t.Context(), db, projectID,
+			true, "审批通过", "operator-001")
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrInvalidStateTransition), "不应是业务错误")
+	})
+
+	t.Run("TC-APV08-审批驳回DB错误-日志阶段", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-APV08DB", model.ProjectStatusPendingApproval)
+
+		sqlDB, _ := db.DB()
+		sqlDB.Close()
+
+		resp, err := svc.ApproveProject(t.Context(), db, projectID,
+			false, "审批驳回", "operator-001")
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrInvalidStateTransition), "不应是业务错误")
+	})
+
+	t.Run("TC-APV09-审批通过ChangeLog创建失败", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-APV09CL", model.ProjectStatusPendingApproval)
+
+		// 删除变更日志表，触发审批通过日志创建失败（CAS 仍会成功）
+		db.Exec("DROP TABLE project_change_log")
+
+		resp, err := svc.ApproveProject(t.Context(), db, projectID,
+			true, "审批通过", "operator-001")
+		assert.Error(t, err, "应返回 DB 错误（日志表不存在）")
+		assert.Nil(t, resp)
+	})
+
+	t.Run("TC-APV10-审批驳回ChangeLog创建失败", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-APV10CL", model.ProjectStatusPendingApproval)
+
+		// 删除变更日志表，触发驳回日志创建失败（状态不变）
+		db.Exec("DROP TABLE project_change_log")
+
+		resp, err := svc.ApproveProject(t.Context(), db, projectID,
+			false, "审批驳回", "operator-001")
+		assert.Error(t, err, "应返回 DB 错误（日志表不存在）")
+		assert.Nil(t, resp)
+	})
+}
+
+// =============================================================================
+// TestApplyChange — 项目变更申请
+// =============================================================================
+//
+// 控制流图（CFG）：
+//
+//	P1: FindByID成功 → status==active → budget_items有变更 → hasDiff=true →
+//	    创建变更日志 → 创建原因日志 → 重查成功 → 返回
+//	P2: FindByID成功 → status==active → budget_items无差异 → end_date有变更 → hasDiff=true → ... → 返回
+//	P3: FindByID成功 → status==active → 所有字段无差异 → hasDiff=false → ErrChangeNoDiff
+//	P4: FindByID成功 → status!=active → ErrProjectNotActive
+//	P5: FindByID→ErrRecordNotFound → ErrProjectNotFound
+//	P6: budget_items校验失败（无效类别/金额）→ 对应错误
+//
+// 测试用例表：
+//
+// | 编号       | 名称                     | seedStatus    | 请求变更字段                    | 预期结果              |
+// |-----------|-------------------------|---------------|-------------------------------|----------------------|
+// | TC-ACH01  | 正常预算变更               | active        | budget_items变更               | 成功                  |
+// | TC-ACH02  | 正常日期变更               | active        | end_date变更                   | 成功                  |
+// | TC-ACH03  | 无差异ErrChangeNoDiff     | active        | 无变更字段                      | ErrChangeNoDiff      |
+// | TC-ACH04  | 非active状态              | suspended     | budget_items变更               | ErrProjectNotActive  |
+// | TC-ACH05  | 项目不存在                 | N/A           | budget_items变更               | ErrProjectNotFound   |
+// | TC-ACH06  | 无效预算类别               | active        | budget_items含无效类别          | ErrInvalidBudgetCategory |
+
+func TestApplyChange(t *testing.T) {
+	svc := newTestProjectService()
+
+	tests := []struct {
+		name        string
+		seedStatus  string
+		skipSeed    bool
+		req         ChangeRequestRequest
+		wantErr     bool
+		wantErrType error
+	}{
+		{
+			name:       "TC-ACH01-正常预算变更",
+			seedStatus: model.ProjectStatusActive,
+			req: ChangeRequestRequest{
+				BudgetItems: &[]BudgetItemRequest{
+					{Category: model.BudgetCategoryPersonnel, Amount: 200000, CalculationBasis: "变更后人工"},
+					{Category: model.BudgetCategoryDesign, Amount: 100000, CalculationBasis: "变更后设计"},
+				},
+				Reason: "预算调整，增加人员费用",
+			},
+			wantErr: false,
+		},
+		{
+			name:       "TC-ACH02-正常日期变更",
+			seedStatus: model.ProjectStatusActive,
+			req: ChangeRequestRequest{
+				EndDate: strPtr("2026-06-30"),
+				Reason:  "项目延期至2026年6月",
+			},
+			wantErr: false,
+		},
+		{
+			name:       "TC-ACH03-无差异ErrChangeNoDiff",
+			seedStatus: model.ProjectStatusActive,
+			req: ChangeRequestRequest{
+				EndDate: strPtr("2025-12-31"),
+				Reason:  "试图提交相同日期",
+			},
+			wantErr:     true,
+			wantErrType: ErrChangeNoDiff,
+		},
+		{
+			name:       "TC-ACH04-非active状态",
+			seedStatus: model.ProjectStatusSuspended,
+			req: ChangeRequestRequest{
+				EndDate: strPtr("2026-01-01"),
+				Reason:  "延期申请",
+			},
+			wantErr:     true,
+			wantErrType: ErrProjectNotActive,
+		},
+		{
+			name:     "TC-ACH05-项目不存在",
+			skipSeed: true,
+			req: ChangeRequestRequest{
+				EndDate: strPtr("2026-01-01"),
+				Reason:  "延期申请",
+			},
+			wantErr:     true,
+			wantErrType: ErrProjectNotFound,
+		},
+		{
+			name:       "TC-ACH06-无效预算类别",
+			seedStatus: model.ProjectStatusActive,
+			req: ChangeRequestRequest{
+				BudgetItems: &[]BudgetItemRequest{
+					{Category: "invalid_cat", Amount: 10000, CalculationBasis: "非法"},
+				},
+				Reason: "预算调整",
+			},
+			wantErr:     true,
+			wantErrType: ErrInvalidBudgetCategory,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, cleanup := setupProjectServiceDB(t)
+			defer cleanup()
+
+			var projectID uint64
+			if !tt.skipSeed {
+				projectID = seedProject(t, db, svc, "PRJ-ACH-"+tt.name[:min(15, len(tt.name))], tt.seedStatus)
+			} else {
+				projectID = 99999
+			}
+
+			resp, err := svc.ApplyChange(t.Context(), db, projectID, tt.req, "operator-001")
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, resp)
+				if tt.wantErrType != nil {
+					assert.True(t, errors.Is(err, tt.wantErrType),
+						"错误应为 %v 类型，实际: %v", tt.wantErrType, err)
+				}
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, resp)
+				assert.NotNil(t, resp.ChangeLogs)
+			}
+		})
+	}
+
+	t.Run("TC-ACH07-仅变更manager", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACH07MGR", model.ProjectStatusActive)
+
+		// 先创建一个现有项目经理记录
+		memberRepo := repository.NewProjectMemberRepo(db)
+		err := memberRepo.Create(&model.ProjectMember{
+			ProjectID:   projectID,
+			UserAccount: "current-mgr",
+			Role:        "manager",
+		})
+		require.NoError(t, err)
+
+		newMgr := "new-manager"
+		req := ChangeRequestRequest{
+			NewManagerAccount: &newMgr,
+			Reason:            "更换项目经理",
+		}
+		resp, err := svc.ApplyChange(t.Context(), db, projectID, req, "operator-001")
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.NotNil(t, resp.ChangeLogs)
+		assert.Greater(t, len(resp.ChangeLogs), 0)
+	})
+
+	t.Run("TC-ACH08-manager变更无差异返回ErrChangeNoDiff", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACH08NOD", model.ProjectStatusActive)
+
+		// 创建一个项目经理
+		memberRepo := repository.NewProjectMemberRepo(db)
+		err := memberRepo.Create(&model.ProjectMember{
+			ProjectID:   projectID,
+			UserAccount: "same-mgr",
+			Role:        "manager",
+		})
+		require.NoError(t, err)
+
+		sameMgr := "same-mgr"
+		req := ChangeRequestRequest{
+			NewManagerAccount: &sameMgr,
+			Reason:            "尝试更换为同一人",
+		}
+		resp, err := svc.ApplyChange(t.Context(), db, projectID, req, "operator-001")
+		assert.Error(t, err)
+		assert.True(t, errors.Is(err, ErrChangeNoDiff), "应为 ErrChangeNoDiff，实际: %v", err)
+		assert.Nil(t, resp)
+	})
+
+	t.Run("TC-ACH09-DB错误(member查询失败)", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACH09DB", model.ProjectStatusActive)
+
+		sqlDB, _ := db.DB()
+		sqlDB.Close()
+
+		newMgr := "any-mgr"
+		req := ChangeRequestRequest{
+			NewManagerAccount: &newMgr,
+			Reason:            "更换项目经理",
+		}
+		resp, err := svc.ApplyChange(t.Context(), db, projectID, req, "operator-001")
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrProjectNotActive), "不应是业务错误")
+	})
+
+	t.Run("TC-ACH10-ChangeLog创建失败(Budget变更)", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACH10CL", model.ProjectStatusActive)
+
+		// 删除变更日志表，触发预算变更日志创建失败
+		db.Exec("DROP TABLE project_change_log")
+
+		req := ChangeRequestRequest{
+			BudgetItems: &[]BudgetItemRequest{
+				{Category: model.BudgetCategoryPersonnel, Amount: 5000, CalculationBasis: "变更"},
+			},
+			Reason: "预算调整",
+		}
+		resp, err := svc.ApplyChange(t.Context(), db, projectID, req, "operator-001")
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是业务错误")
+		assert.False(t, errors.Is(err, ErrProjectNotActive), "不应是业务错误")
+	})
+
+	// TC-ACH11: 预算金额为负数（覆盖 ApplyChange 中负数金额校验分支）
+	t.Run("TC-ACH11-预算金额为负数", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACH11NEG", model.ProjectStatusActive)
+
+		req := ChangeRequestRequest{
+			BudgetItems: &[]BudgetItemRequest{
+				{Category: model.BudgetCategoryPersonnel, Amount: -1000, CalculationBasis: "负数"},
+			},
+			Reason: "负数预算变更",
+		}
+		resp, err := svc.ApplyChange(t.Context(), db, projectID, req, "operator-001")
+		assert.Error(t, err)
+		assert.True(t, errors.Is(err, ErrInvalidBudgetCategory), "应为 ErrInvalidBudgetCategory")
+		assert.Nil(t, resp)
+	})
+
+	// TC-ACH12: end_date格式错误（覆盖 ApplyChange 中日期解析错误分支）
+	t.Run("TC-ACH12-end_date格式错误", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACH12BDT", model.ProjectStatusActive)
+
+		req := ChangeRequestRequest{
+			EndDate: strPtr("2026/13/01"),
+			Reason:  "非法日期格式",
+		}
+		resp, err := svc.ApplyChange(t.Context(), db, projectID, req, "operator-001")
+		assert.Error(t, err)
+		assert.True(t, errors.Is(err, ErrInvalidDates), "应为 ErrInvalidDates")
+		assert.Nil(t, resp)
+	})
+
+	// TC-ACH13: 全部预算金额为0（覆盖 ApplyChange 中全零金额校验）
+	t.Run("TC-ACH13-全部预算金额为0", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACH13ZRO", model.ProjectStatusActive)
+
+		req := ChangeRequestRequest{
+			BudgetItems: &[]BudgetItemRequest{
+				{Category: model.BudgetCategoryPersonnel, Amount: 0, CalculationBasis: "零"},
+				{Category: model.BudgetCategoryDesign, Amount: 0, CalculationBasis: "零"},
+			},
+			Reason: "全零预算变更",
+		}
+		resp, err := svc.ApplyChange(t.Context(), db, projectID, req, "operator-001")
+		assert.Error(t, err)
+		assert.True(t, errors.Is(err, ErrNoBudgetItems), "应为 ErrNoBudgetItems")
+		assert.Nil(t, resp)
+	})
+}
+
+// =============================================================================
+// TestApproveChange — 变更审批
+// =============================================================================
+//
+// 控制流图（CFG）：
+//
+//	P1: 查询项目成功 → 有change_request记录 → 无已审批记录 → approved=true →
+//	    遍历应用变更 → 创建change_approve日志 → 重查返回
+//	P2: 查询项目成功 → 有change_request记录 → 无已审批记录 → approved=false →
+//	    创建change_approve_reject日志 → 重查返回
+//	P3: 查询项目成功 → 无change_request记录 → ErrChangeNoDiff
+//	P4: 查询项目成功 → 变更已审批 → ErrChangeNoDiff
+//	P5: 项目不存在 → ErrProjectNotFound
+//
+// 测试用例表：
+//
+// | 编号       | 名称                     | 前置条件                      | approved | 预期结果            |
+// |-----------|-------------------------|-------------------------------|----------|--------------------|
+// | TC-ACV01  | 审批通过应用变更           | 有change_request记录          | true     | 成功               |
+// | TC-ACV02  | 审批驳回                  | 有change_request记录          | false    | 成功               |
+// | TC-ACV03  | 无变更申请ErrChangeNoDiff | 无change_request记录          | true     | ErrChangeNoDiff    |
+// | TC-ACV04  | 项目不存在                | N/A                           | true     | ErrProjectNotFound |
+
+func TestApproveChange(t *testing.T) {
+	svc := newTestProjectService()
+
+	t.Run("TC-ACV01-审批通过应用变更", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		// 创建 active 项目
+		projectID := seedProject(t, db, svc, "PRJ-ACV01", model.ProjectStatusActive)
+
+		// 先提交一个变更申请
+		changeReq := ChangeRequestRequest{
+			EndDate: strPtr("2026-12-31"),
+			Reason:  "项目延期至2026年底",
+		}
+		_, err := svc.ApplyChange(t.Context(), db, projectID, changeReq, "operator-001")
+		require.NoError(t, err, "前置变更申请应成功")
+
+		// 审批通过变更
+		resp, err := svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: true, Comment: "同意延期"},
+			"admin-001")
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, "2026-12-31", resp.EndDate)
+	})
+
+	t.Run("TC-ACV02-审批驳回", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACV02", model.ProjectStatusActive)
+
+		changeReq := ChangeRequestRequest{
+			BudgetItems: &[]BudgetItemRequest{
+				{Category: model.BudgetCategoryPersonnel, Amount: 300000, CalculationBasis: "大幅增加"},
+			},
+			Reason: "增加人员预算",
+		}
+		_, err := svc.ApplyChange(t.Context(), db, projectID, changeReq, "operator-001")
+		require.NoError(t, err, "前置变更申请应成功")
+
+		// 审批驳回
+		resp, err := svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: false, Comment: "预算增幅过大，请调整"},
+			"admin-001")
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		// 驳回后状态不变
+		assert.Equal(t, model.ProjectStatusActive, resp.Status)
+	})
+
+	t.Run("TC-ACV03-无变更申请ErrChangeNoDiff", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACV03", model.ProjectStatusActive)
+
+		resp, err := svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: true, Comment: "同意"},
+			"admin-001")
+		assert.Error(t, err)
+		assert.True(t, errors.Is(err, ErrChangeNoDiff))
+		assert.Nil(t, resp)
+	})
+
+	t.Run("TC-ACV04-项目不存在", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		resp, err := svc.ApproveChange(t.Context(), db, 99999,
+			ChangeApproveRequest{Approved: true, Comment: "同意"},
+			"admin-001")
+		assert.Error(t, err)
+		assert.True(t, errors.Is(err, ErrProjectNotFound))
+		assert.Nil(t, resp)
+	})
+
+	t.Run("TC-ACV05-审批通过应用budget变更", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACV05BUD", model.ProjectStatusActive)
+
+		// 提交预算变更
+		changeReq := ChangeRequestRequest{
+			BudgetItems: &[]BudgetItemRequest{
+				{Category: model.BudgetCategoryPersonnel, Amount: 300000, CalculationBasis: "调整后人工"},
+				{Category: model.BudgetCategoryDesign, Amount: 150000, CalculationBasis: "调整后设计"},
+			},
+			Reason: "预算大幅调整",
+		}
+		_, err := svc.ApplyChange(t.Context(), db, projectID, changeReq, "operator-001")
+		require.NoError(t, err, "前置变更申请应成功")
+
+		// 审批通过预算变更
+		resp, err := svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: true, Comment: "同意预算调整"},
+			"admin-001")
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+
+		// 验证预算已更新为新的值
+		assert.InDelta(t, float64(450000), resp.BudgetTotal, 0.001)
+		assert.Len(t, resp.BudgetItems, 2)
+
+		// 验证数据库中的预算明细已替换
+		var budgets []model.ProjectBudget
+		db.Where("project_id = ?", projectID).Find(&budgets)
+		assert.Len(t, budgets, 2)
+	})
+
+	t.Run("TC-ACV06-变更已审批后再次审批返回ErrChangeNoDiff", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACV06RPT", model.ProjectStatusActive)
+
+		// 提交变更并审批通过
+		changeReq := ChangeRequestRequest{
+			EndDate: strPtr("2026-06-30"),
+			Reason:  "延期申请",
+		}
+		_, err := svc.ApplyChange(t.Context(), db, projectID, changeReq, "operator-001")
+		require.NoError(t, err)
+		_, err = svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: true, Comment: "同意延期"},
+			"admin-001")
+		require.NoError(t, err)
+
+		// 再次审批应返回 ErrChangeNoDiff（变更已被处理）
+		resp, err := svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: false, Comment: "再次审批"},
+			"admin-001")
+		assert.Error(t, err)
+		assert.True(t, errors.Is(err, ErrChangeNoDiff), "应为 ErrChangeNoDiff，实际: %v", err)
+		assert.Nil(t, resp)
+	})
+
+	t.Run("TC-ACV07-审批变更DB错误", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACV07DBE", model.ProjectStatusActive)
+
+		// 提前关闭 DB 触发查询失败
+		sqlDB, _ := db.DB()
+		sqlDB.Close()
+
+		resp, err := svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: true, Comment: "同意"},
+			"admin-001")
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrChangeNoDiff), "不应是 ErrChangeNoDiff")
+	})
+
+	t.Run("TC-ACV08-审批budget变更时预算表丢失", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACV08BD", model.ProjectStatusActive)
+
+		// 提交预算变更
+		changeReq := ChangeRequestRequest{
+			BudgetItems: &[]BudgetItemRequest{
+				{Category: model.BudgetCategoryPersonnel, Amount: 200000, CalculationBasis: "变更"},
+			},
+			Reason: "预算变更",
+		}
+		_, err := svc.ApplyChange(t.Context(), db, projectID, changeReq, "operator-001")
+		require.NoError(t, err)
+
+		// 删除预算表，触发审批时 budgetRepo.DeleteByProjectID 失败
+		db.Exec("DROP TABLE project_budget")
+
+		resp, err := svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: true, Comment: "同意"},
+			"admin-001")
+		assert.Error(t, err, "DB error expected")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "should not be ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrChangeNoDiff), "should not be ErrChangeNoDiff")
+	})
+
+	t.Run("TC-ACV09-审批通过ChangeLog创建失败", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACV09CL", model.ProjectStatusActive)
+
+		// 提交日期变更
+		changeReq := ChangeRequestRequest{
+			EndDate: strPtr("2026-12-31"),
+			Reason:  "延期申请",
+		}
+		_, err := svc.ApplyChange(t.Context(), db, projectID, changeReq, "operator-001")
+		require.NoError(t, err)
+
+		// 删除变更日志表，触发审批日志创建失败（变更已应用但日志未记录）
+		db.Exec("DROP TABLE project_change_log")
+
+		resp, err := svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: true, Comment: "同意延期"},
+			"admin-001")
+		assert.Error(t, err, "应返回 DB 错误（日志表不存在）")
+		assert.Nil(t, resp)
+	})
+
+	t.Run("TC-ACV10-审批驳回ChangeLog创建失败", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACV10CL", model.ProjectStatusActive)
+
+		// 提交日期变更
+		changeReq := ChangeRequestRequest{
+			EndDate: strPtr("2026-12-31"),
+			Reason:  "延期申请",
+		}
+		_, err := svc.ApplyChange(t.Context(), db, projectID, changeReq, "operator-001")
+		require.NoError(t, err)
+
+		// 删除变更日志表，触发驳回日志创建失败（变更未应用、日志未记录）
+		db.Exec("DROP TABLE project_change_log")
+
+		resp, err := svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: false, Comment: "不批准"},
+			"admin-001")
+		assert.Error(t, err, "应返回 DB 错误（日志表不存在）")
+		assert.Nil(t, resp)
+	})
+
+	// TC-ACV11: 审批通过时应用manager变更（覆盖 ApproveChange 中 case "manager" 分支）
+	t.Run("TC-ACV11-审批通过应用manager变更", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-ACV11MGR", model.ProjectStatusActive)
+
+		memberRepo := repository.NewProjectMemberRepo(db)
+		err := memberRepo.Create(&model.ProjectMember{
+			ProjectID:   projectID,
+			UserAccount: "current-manager",
+			Role:        "manager",
+		})
+		require.NoError(t, err)
+
+		newMgr := "new-manager-001"
+		changeReq := ChangeRequestRequest{
+			NewManagerAccount: &newMgr,
+			Reason:            "更换项目经理",
+		}
+		_, err = svc.ApplyChange(t.Context(), db, projectID, changeReq, "operator-001")
+		require.NoError(t, err, "前置变更申请应成功")
+
+		resp, err := svc.ApproveChange(t.Context(), db, projectID,
+			ChangeApproveRequest{Approved: true, Comment: "批准换人"},
+			"admin-001")
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+
+		members, err := memberRepo.FindByProjectID(projectID)
+		require.NoError(t, err)
+		var foundNewManager bool
+		for _, m := range members {
+			if m.UserAccount == "new-manager-001" && m.Role == "manager" {
+				foundNewManager = true
+				break
+			}
+		}
+		assert.True(t, foundNewManager, "项目经理应已更新为新经理")
+	})
+}
 
 // projectStrPtr 返回字符串指针，用于构建 UpdateProjectRequest
 //

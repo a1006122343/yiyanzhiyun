@@ -200,6 +200,28 @@ func TestUploadAttachmentDBErrors(t *testing.T) {
 		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
 		assert.False(t, errors.Is(err, ErrInvalidFileType), "不应是 ErrInvalidFileType")
 	})
+	// TC-UAE02: attachmentRepo.Create失败（删除附件表，验证文件已清理）
+	t.Run("TC-UAE02-AttachmentCreate失败", func(t *testing.T) {
+		db, cleanupDB := setupProjectServiceDB(t)
+		defer cleanupDB()
+
+		projectID := seedProject(t, db, svc, "PRJ-UAE02", model.ProjectStatusActive)
+		uploadDir, err := os.MkdirTemp("", "test-upload-*")
+		require.NoError(t, err)
+		defer os.RemoveAll(uploadDir)
+
+		// 删除附件表，触发 attachmentRepo.Create 失败
+		db.Exec("DROP TABLE project_attachment")
+
+		fileHeader, cleanupFile := createTestFileHeader(t, "report.pdf", "application/pdf", make([]byte, 1024))
+		defer cleanupFile()
+
+		resp, err := svc.UploadAttachment(t.Context(), db, projectID, fileHeader, "test-operator", uploadDir, 1)
+		assert.Error(t, err, "应返回 DB 错误")
+		assert.Nil(t, resp)
+		assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+		assert.False(t, errors.Is(err, ErrInvalidFileType), "不应是 ErrInvalidFileType")
+	})
 }
 
 // =============================================================================

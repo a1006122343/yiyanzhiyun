@@ -14,6 +14,7 @@ const { m } = vi.hoisted(() => {
   const mockPut = vi.fn()
   const mockAxiosPost = vi.fn()
   const mockAxiosGet = vi.fn()
+  const mockAxiosPut = vi.fn()
 
   return {
     m: {
@@ -22,6 +23,7 @@ const { m } = vi.hoisted(() => {
       mockPut,
       mockAxiosPost,
       mockAxiosGet,
+      mockAxiosPut,
     },
   }
 })
@@ -34,7 +36,7 @@ vi.mock('@/utils/request', () => ({
   default: {
     post: m.mockAxiosPost,
     get: m.mockAxiosGet,
-    put: vi.fn(),
+    put: m.mockAxiosPut,
     delete: vi.fn(),
     interceptors: {
       request: { use: vi.fn() },
@@ -53,6 +55,9 @@ import {
   ResumeProject,
   CompleteProject,
   AcceptProject,
+  ApproveProject,
+  ApplyChangeRequest,
+  ApproveChangeRequest,
   UploadAttachment,
   DownloadAttachment,
 } from '@/api/project'
@@ -96,6 +101,8 @@ function makeProjectDetail(overrides?: Partial<ProjectDetail>): ProjectDetail {
     usedBudget: 0,
     budgetItems: [{ category: 'personnel', amount: 500000, basis: '2人×12月' }],
     attachments: [],
+    members: [],
+    changeLogs: [],
     createdAt: '2026-01-01 00:00:00',
     ...overrides,
   }
@@ -466,12 +473,13 @@ describe('project API 模块', () => {
      */
     it('TC-PJ15 正常申请结项', async () => {
       const mockResponse = makeProjectDetail({ status: 'pending_acceptance' })
-      m.mockPut.mockResolvedValue(mockResponse)
+      m.mockAxiosPut.mockResolvedValue(mockResponse)
 
-      const result = await CompleteProject(1)
+      const formData = new FormData()
+      const result = await CompleteProject(1, formData)
 
-      expect(m.mockPut).toHaveBeenCalledTimes(1)
-      expect(m.mockPut).toHaveBeenCalledWith('/projects/1/complete')
+      expect(m.mockAxiosPut).toHaveBeenCalledTimes(1)
+      expect(m.mockAxiosPut).toHaveBeenCalledWith('/projects/1/apply-complete', formData, expect.any(Object))
       expect(result).toEqual(mockResponse)
       expect(result.status).toBe('pending_acceptance')
     })
@@ -483,11 +491,12 @@ describe('project API 模块', () => {
      */
     it('TC-PJ16 状态机违规时抛出异常', async () => {
       const invalidTransitionError = new Error('已暂停的项目不允许申请结项')
-      m.mockPut.mockRejectedValue(invalidTransitionError)
+      m.mockAxiosPut.mockRejectedValue(invalidTransitionError)
 
-      await expect(CompleteProject(5)).rejects.toThrow('已暂停的项目不允许申请结项')
-      expect(m.mockPut).toHaveBeenCalledTimes(1)
-      expect(m.mockPut).toHaveBeenCalledWith('/projects/5/complete')
+      const formData = new FormData()
+      await expect(CompleteProject(5, formData)).rejects.toThrow('已暂停的项目不允许申请结项')
+      expect(m.mockAxiosPut).toHaveBeenCalledTimes(1)
+      expect(m.mockAxiosPut).toHaveBeenCalledWith('/projects/5/apply-complete', formData, expect.any(Object))
     })
   })
 
@@ -502,10 +511,10 @@ describe('project API 模块', () => {
       const mockResponse = makeProjectDetail({ status: 'completed' })
       m.mockPut.mockResolvedValue(mockResponse)
 
-      const result = await AcceptProject(1)
+      const result = await AcceptProject(1, { accepted: true })
 
       expect(m.mockPut).toHaveBeenCalledTimes(1)
-      expect(m.mockPut).toHaveBeenCalledWith('/projects/1/accept')
+      expect(m.mockPut).toHaveBeenCalledWith('/projects/1/accept', { accepted: true })
       expect(result).toEqual(mockResponse)
       expect(result.status).toBe('completed')
     })
@@ -519,9 +528,117 @@ describe('project API 模块', () => {
       const invalidTransitionError = new Error('非待验收状态的项目不允许验收')
       m.mockPut.mockRejectedValue(invalidTransitionError)
 
-      await expect(AcceptProject(5)).rejects.toThrow('非待验收状态的项目不允许验收')
+      await expect(AcceptProject(5, { accepted: true })).rejects.toThrow('非待验收状态的项目不允许验收')
       expect(m.mockPut).toHaveBeenCalledTimes(1)
-      expect(m.mockPut).toHaveBeenCalledWith('/projects/5/accept')
+      expect(m.mockPut).toHaveBeenCalledWith('/projects/5/accept', { accepted: true })
+    })
+  })
+
+  // ==================== ApproveProject 测试 ====================
+  describe('ApproveProject — 审批项目', () => {
+    /**
+     * TC-PJ19 审批通过，验证 put 调用 URL 和参数
+     * 覆盖：P1 主路径 — put 传入 URL 和 {approved, comment}
+     * 等价类：审批通过（approved=true）
+     */
+    it('TC-PJ19 审批通过', async () => {
+      const mockResponse = makeProjectDetail({ status: 'active' })
+      m.mockPut.mockResolvedValue(mockResponse)
+
+      const result = await ApproveProject(1, { approved: true, comment: '同意立项' })
+
+      expect(m.mockPut).toHaveBeenCalledTimes(1)
+      expect(m.mockPut).toHaveBeenCalledWith('/projects/1/approve', { approved: true, comment: '同意立项' })
+      expect(result).toEqual(mockResponse)
+      expect(result.status).toBe('active')
+    })
+
+    /**
+     * TC-PJ20 审批驳回，验证 put 调用 URL 和参数
+     * 覆盖：P2 异常路径 — 审批驳回（approved=false）
+     * 等价类：审批驳回
+     */
+    it('TC-PJ20 审批驳回', async () => {
+      const mockResponse = makeProjectDetail({ status: 'pending_approval' })
+      m.mockPut.mockResolvedValue(mockResponse)
+
+      const result = await ApproveProject(2, { approved: false })
+
+      expect(m.mockPut).toHaveBeenCalledTimes(1)
+      expect(m.mockPut).toHaveBeenCalledWith('/projects/2/approve', { approved: false })
+      expect(result).toEqual(mockResponse)
+      expect(result.status).toBe('pending_approval')
+    })
+  })
+
+  // ==================== ApplyChangeRequest 测试 ====================
+  describe('ApplyChangeRequest — 申请项目变更', () => {
+    /**
+     * TC-PJ21 正常变更申请，验证 put 调用 URL 和参数
+     * 覆盖：P1 主路径 — put 传入 URL 和变更数据（budgetItems+reason）
+     * 等价类：有效变更申请
+     */
+    it('TC-PJ21 正常变更申请', async () => {
+      const mockResponse = makeProjectDetail({ status: 'active' })
+      m.mockPut.mockResolvedValue(mockResponse)
+
+      const changeData = {
+        budgetItems: [{ category: 'personnel', amount: 100000, basis: '新增人力' }],
+        reason: '预算调整',
+      }
+      const result = await ApplyChangeRequest(1, changeData)
+
+      expect(m.mockPut).toHaveBeenCalledTimes(1)
+      expect(m.mockPut).toHaveBeenCalledWith('/projects/1/change-request', changeData)
+      expect(result).toEqual(mockResponse)
+    })
+
+    /**
+     * TC-PJ22 变更申请业务错误（无实际差异），验证错误向上传播
+     * 覆盖：P2 异常路径 — 业务错误（无差异变更被拒绝）
+     * 等价类：无效变更申请
+     */
+    it('TC-PJ22 无差异变更申请时抛出异常', async () => {
+      const noDiffError = new Error('变更申请无实际差异')
+      m.mockPut.mockRejectedValue(noDiffError)
+
+      await expect(ApplyChangeRequest(5, { reason: '无实质变更' })).rejects.toThrow('变更申请无实际差异')
+      expect(m.mockPut).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  // ==================== ApproveChangeRequest 测试 ====================
+  describe('ApproveChangeRequest — 审批变更申请', () => {
+    /**
+     * TC-PJ23 变更审批通过，验证 put 调用 URL 和参数
+     * 覆盖：P1 主路径 — put 传入 URL 和 {approved, comment}
+     * 等价类：变更审批通过
+     */
+    it('TC-PJ23 变更审批通过', async () => {
+      const mockResponse = makeProjectDetail({ status: 'active' })
+      m.mockPut.mockResolvedValue(mockResponse)
+
+      const result = await ApproveChangeRequest(1, { approved: true, comment: '同意变更' })
+
+      expect(m.mockPut).toHaveBeenCalledTimes(1)
+      expect(m.mockPut).toHaveBeenCalledWith('/projects/1/change-approve', { approved: true, comment: '同意变更' })
+      expect(result).toEqual(mockResponse)
+    })
+
+    /**
+     * TC-PJ24 变更审批驳回，验证 put 调用 URL 和参数
+     * 覆盖：P2 异常路径 — 变更审批驳回（approved=false）
+     * 等价类：变更审批驳回
+     */
+    it('TC-PJ24 变更审批驳回', async () => {
+      const mockResponse = makeProjectDetail({ status: 'active' })
+      m.mockPut.mockResolvedValue(mockResponse)
+
+      const result = await ApproveChangeRequest(2, { approved: false })
+
+      expect(m.mockPut).toHaveBeenCalledTimes(1)
+      expect(m.mockPut).toHaveBeenCalledWith('/projects/2/change-approve', { approved: false })
+      expect(result).toEqual(mockResponse)
     })
   })
 

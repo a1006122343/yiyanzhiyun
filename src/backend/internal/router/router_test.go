@@ -175,14 +175,14 @@ func TestRegisterRoutes_EmptyJWTSecret(t *testing.T) {
 //	                   PUT  /api/v1/platform/enterprises/:id/status,
 //	                   GET  /api/v1/platform/monitor,
 //	                   PUT  /api/v1/platform/config)
-//	Tenant:      83  (F0认证2 + 通知2 + F1项目11 + F2工时11 + F3费用10 +
+//	Tenant:      85  (F0认证2 + 通知2 + F1项目13 + F2工时11 + F3费用10 +
 //	                   F4辅助账6 + F5物料15 + F6驾驶舱4 + F7管理16 + F8托管6)
-//	总计:        93
-const expectedRouteCount = 94
+//	总计:        95
+const expectedRouteCount = 95
 
 // TestRegisterRoutes_RouteCount 验证已注册路由总数
 //
-// 功能描述：覆盖等价类有效输入，全量注册后通过 r.Routes() 验证路由数量等于 92。
+// 功能描述：覆盖等价类有效输入，全量注册后通过 r.Routes() 验证路由数量等于 95。
 // 白盒验证：确保路由代码中未遗漏任何 handler 注册调用。
 func TestRegisterRoutes_RouteCount(t *testing.T) {
 	r, cleanup := setupRegisteredRouter(t, "test-secret")

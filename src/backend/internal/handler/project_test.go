@@ -103,7 +103,7 @@ func setupProjectHandlerDB(t *testing.T) (*gorm.DB, func()) {
 		t.Fatalf("创建内存 SQLite 失败: %v", err)
 	}
 
-	if err := gormDB.AutoMigrate(&model.Project{}, &model.ProjectBudget{}, &model.ProjectAttachment{}); err != nil {
+	if err := gormDB.AutoMigrate(&model.Project{}, &model.ProjectBudget{}, &model.ProjectAttachment{}, &model.ProjectChangeLog{}, &model.ProjectMember{}); err != nil {
 		t.Fatalf("AutoMigrate 失败: %v", err)
 	}
 
@@ -167,6 +167,12 @@ func seedProjectViaService(t *testing.T, db *gorm.DB, code string) uint64 {
 	resp, err := svc.CreateProject(t.Context(), db, "test-operator", req)
 	require.NoError(t, err, "seedProjectViaService 创建项目失败")
 	require.NotNil(t, resp)
+
+	// CreateProject 初始状态为 pending_approval，设置为 active 以适配大多数 handler 测试场景
+	err = db.Model(&model.Project{}).Where("project_id = ?", resp.ProjectID).
+		Update("status", model.ProjectStatusActive).Error
+	require.NoError(t, err, "seedProjectViaService 设置 active 状态失败")
+
 	return resp.ProjectID
 }
 
@@ -252,7 +258,7 @@ func TestHandler_CreateProject(t *testing.T) {
 		require.True(t, ok, "data 应为 JSON object")
 		assert.NotZero(t, dataMap["projectId"])
 		assert.Equal(t, "PRJ-HC01", dataMap["projectCode"])
-		assert.Equal(t, "active", dataMap["status"])
+		assert.Equal(t, "pending_approval", dataMap["status"])
 	})
 
 	t.Run("TC-HC02-无效JSON", func(t *testing.T) {
@@ -788,7 +794,7 @@ func TestHandler_SuspendProject(t *testing.T) {
 // | TC-HR01  | 正常恢复             | suspended项目         | 200     | 0       |
 // | TC-HR02  | 无效project_id       | abc                  | 400     | 1001    |
 // | TC-HR03  | 项目不存在            | ID=99999             | 404     | 1002    |
-// | TC-HR04  | 状态不允许            | pending_acceptance项目 | 400     | 4104    |
+// | TC-HR04  | 从pending_acceptance恢复成功            | pending_acceptance项目 | 200     | 0       |
 
 func TestHandler_ResumeProject(t *testing.T) {
 	svc := service.NewProjectService()
@@ -839,7 +845,7 @@ func TestHandler_ResumeProject(t *testing.T) {
 		assert.Equal(t, model.ErrCodeNotFound, resp.Code)
 	})
 
-	t.Run("TC-HR04-状态不允许", func(t *testing.T) {
+	t.Run("TC-HR04-从pending_acceptance恢复成功", func(t *testing.T) {
 		db, cleanup := setupProjectHandlerDB(t)
 		defer cleanup()
 
@@ -851,10 +857,10 @@ func TestHandler_ResumeProject(t *testing.T) {
 		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
 		ResumeProject(svc)(c)
 
-		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Equal(t, http.StatusOK, w.Code)
 		var resp model.Response
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-		assert.Equal(t, model.ErrCodeProjectInvalidState, resp.Code)
+		assert.Equal(t, model.SuccessCode, resp.Code)
 	})
 }
 
@@ -882,7 +888,7 @@ func TestHandler_CompleteProject(t *testing.T) {
 		path := fmt.Sprintf("/api/v1/projects/%d/complete", projectID)
 		c, w := setupProjectContext(t, "POST", path, nil, db)
 		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
-		CompleteProject(svc)(c)
+		CompleteProject(svc, "/tmp/test-uploads", 10)(c)
 
 		assert.Equal(t, http.StatusOK, w.Code)
 		var resp model.Response
@@ -896,7 +902,7 @@ func TestHandler_CompleteProject(t *testing.T) {
 
 		c, w := setupProjectContext(t, "POST", "/api/v1/projects/abc/complete", nil, db)
 		c.Params = gin.Params{{Key: "project_id", Value: "abc"}}
-		CompleteProject(svc)(c)
+		CompleteProject(svc, "/tmp/test-uploads", 10)(c)
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		var resp model.Response
@@ -910,7 +916,7 @@ func TestHandler_CompleteProject(t *testing.T) {
 
 		c, w := setupProjectContext(t, "POST", "/api/v1/projects/99999/complete", nil, db)
 		c.Params = gin.Params{{Key: "project_id", Value: "99999"}}
-		CompleteProject(svc)(c)
+		CompleteProject(svc, "/tmp/test-uploads", 10)(c)
 
 		assert.Equal(t, http.StatusNotFound, w.Code)
 		var resp model.Response
@@ -928,7 +934,7 @@ func TestHandler_CompleteProject(t *testing.T) {
 		path := fmt.Sprintf("/api/v1/projects/%d/complete", projectID)
 		c, w := setupProjectContext(t, "POST", path, nil, db)
 		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
-		CompleteProject(svc)(c)
+		CompleteProject(svc, "/tmp/test-uploads", 10)(c)
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		var resp model.Response
@@ -960,8 +966,9 @@ func TestHandler_AcceptProject(t *testing.T) {
 		projectID := seedProjectViaService(t, db, "PRJ-HA01")
 		setProjectStatus(t, db, projectID, model.ProjectStatusPendingAcceptance)
 
+		body, _ := json.Marshal(map[string]interface{}{"accepted": true, "comment": ""})
 		path := fmt.Sprintf("/api/v1/projects/%d/accept", projectID)
-		c, w := setupProjectContext(t, "POST", path, nil, db)
+		c, w := setupProjectContext(t, "POST", path, body, db)
 		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
 		AcceptProject(svc)(c)
 
@@ -975,7 +982,8 @@ func TestHandler_AcceptProject(t *testing.T) {
 		db, cleanup := setupProjectHandlerDB(t)
 		defer cleanup()
 
-		c, w := setupProjectContext(t, "POST", "/api/v1/projects/abc/accept", nil, db)
+		body, _ := json.Marshal(map[string]interface{}{"accepted": true, "comment": ""})
+		c, w := setupProjectContext(t, "POST", "/api/v1/projects/abc/accept", body, db)
 		c.Params = gin.Params{{Key: "project_id", Value: "abc"}}
 		AcceptProject(svc)(c)
 
@@ -989,7 +997,8 @@ func TestHandler_AcceptProject(t *testing.T) {
 		db, cleanup := setupProjectHandlerDB(t)
 		defer cleanup()
 
-		c, w := setupProjectContext(t, "POST", "/api/v1/projects/99999/accept", nil, db)
+		body, _ := json.Marshal(map[string]interface{}{"accepted": true, "comment": ""})
+		c, w := setupProjectContext(t, "POST", "/api/v1/projects/99999/accept", body, db)
 		c.Params = gin.Params{{Key: "project_id", Value: "99999"}}
 		AcceptProject(svc)(c)
 
@@ -1005,8 +1014,9 @@ func TestHandler_AcceptProject(t *testing.T) {
 
 		projectID := seedProjectViaService(t, db, "PRJ-HA04")
 
+		body, _ := json.Marshal(map[string]interface{}{"accepted": true, "comment": ""})
 		path := fmt.Sprintf("/api/v1/projects/%d/accept", projectID)
-		c, w := setupProjectContext(t, "POST", path, nil, db)
+		c, w := setupProjectContext(t, "POST", path, body, db)
 		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
 		AcceptProject(svc)(c)
 
@@ -1326,6 +1336,392 @@ func TestHandler_DownloadAttachment(t *testing.T) {
 		var resp model.Response
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 		assert.Equal(t, model.ErrCodeNotFound, resp.Code)
+	})
+}
+
+// =============================================================================
+// TestHandler_ApproveProject — 审批项目 Handler
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号       | 名称                 | 前置条件                     | 预期HTTP | 预期Code                     | 预期status         |
+// |-----------|---------------------|----------------------------|---------|-----------------------------|--------------------|
+// | TC-HAPP01 | 审批通过              | pending_approval项目         | 200     | 0                           | "active"           |
+// | TC-HAPP02 | 审批驳回              | pending_approval项目         | 200     | 0                           | "pending_approval" |
+// | TC-HAPP03 | 无效project_id       | abc                        | 400     | ErrCodeParamValidation       | —                  |
+// | TC-HAPP04 | 项目不存在            | ID=99999                   | 404     | ErrCodeNotFound              | —                  |
+// | TC-HAPP05 | 非待审批状态          | active项目                  | 400     | ErrCodeProjectInvalidState   | —                  |
+
+func TestHandler_ApproveProject(t *testing.T) {
+	svc := service.NewProjectService()
+
+	t.Run("TC-HAPP01-审批通过", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		projectID := seedProjectViaService(t, db, "PRJ-HAPP01")
+		// seedProjectViaService 强制设为 active，需回退到 pending_approval 以测试审批功能
+		setProjectStatus(t, db, projectID, model.ProjectStatusPendingApproval)
+
+		body := `{"approved":true,"comment":"审批通过"}`
+		path := fmt.Sprintf("/api/v1/projects/%d/approve", projectID)
+		c, w := setupProjectContext(t, "PUT", path, []byte(body), db)
+		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
+		ApproveProject(svc)(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.SuccessCode, resp.Code)
+		dataMap, ok := resp.Data.(map[string]interface{})
+		require.True(t, ok, "data 应为 JSON object")
+		assert.Equal(t, "active", dataMap["status"])
+	})
+
+	t.Run("TC-HAPP02-审批驳回", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		projectID := seedProjectViaService(t, db, "PRJ-HAPP02")
+		setProjectStatus(t, db, projectID, model.ProjectStatusPendingApproval)
+
+		body := `{"approved":false,"comment":"审批驳回-信息不全"}`
+		path := fmt.Sprintf("/api/v1/projects/%d/approve", projectID)
+		c, w := setupProjectContext(t, "PUT", path, []byte(body), db)
+		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
+		ApproveProject(svc)(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.SuccessCode, resp.Code)
+		dataMap, ok := resp.Data.(map[string]interface{})
+		require.True(t, ok, "data 应为 JSON object")
+		assert.Equal(t, model.ProjectStatusPendingApproval, dataMap["status"])
+	})
+
+	t.Run("TC-HAPP03-无效project_id", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		body := `{"approved":true,"comment":""}`
+		c, w := setupProjectContext(t, "PUT", "/api/v1/projects/abc/approve", []byte(body), db)
+		c.Params = gin.Params{{Key: "project_id", Value: "abc"}}
+		ApproveProject(svc)(c)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		var resp model.Response
+		json.Unmarshal(w.Body.Bytes(), &resp)
+		assert.Equal(t, model.ErrCodeParamValidation, resp.Code)
+	})
+
+	t.Run("TC-HAPP04-项目不存在", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		body := `{"approved":true,"comment":""}`
+		c, w := setupProjectContext(t, "PUT", "/api/v1/projects/99999/approve", []byte(body), db)
+		c.Params = gin.Params{{Key: "project_id", Value: "99999"}}
+		ApproveProject(svc)(c)
+
+		assert.Equal(t, http.StatusNotFound, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.ErrCodeNotFound, resp.Code)
+	})
+
+	t.Run("TC-HAPP05-非待审批状态拒绝", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		projectID := seedProjectViaService(t, db, "PRJ-HAPP05")
+		// 项目已处于 active 状态，不可审批
+
+		body := `{"approved":true,"comment":""}`
+		path := fmt.Sprintf("/api/v1/projects/%d/approve", projectID)
+		c, w := setupProjectContext(t, "PUT", path, []byte(body), db)
+		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
+		ApproveProject(svc)(c)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.ErrCodeProjectInvalidState, resp.Code)
+	})
+}
+
+// =============================================================================
+// TestHandler_ChangeProject — 项目变更申请 Handler
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号      | 名称                 | 前置条件             | 预期HTTP | 预期Code                     |
+// |----------|---------------------|--------------------|---------|-----------------------------|
+// | TC-HCP01 | 正常变更申请          | active项目+budget变更 | 200     | 0                           |
+// | TC-HCP02 | 空reason拒绝          | reason=""           | 400     | ErrCodeParamValidation       |
+// | TC-HCP03 | 非active状态拒绝      | suspended项目        | 400     | ErrCodeProjectInvalidState   |
+// | TC-HCP04 | 项目不存在            | ID=99999            | 404     | ErrCodeNotFound              |
+// | TC-HCP05 | 无效project_id       | abc                 | 400     | ErrCodeParamValidation       |
+
+func TestHandler_ChangeProject(t *testing.T) {
+	svc := service.NewProjectService()
+
+	t.Run("TC-HCP01-正常变更申请", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		projectID := seedProjectViaService(t, db, "PRJ-HCP01")
+
+		// 构造与原始预算有差异的变更请求（人员费从 100000 调到 200000）
+		budgetItems := []service.BudgetItemRequest{
+			{Category: model.BudgetCategoryPersonnel, Amount: 200000, CalculationBasis: "人工"},
+			{Category: model.BudgetCategoryDesign, Amount: 50000, CalculationBasis: "设计"},
+		}
+		req := service.ChangeRequestRequest{
+			BudgetItems: &budgetItems,
+			Reason:      "预算金额调整",
+		}
+		body, _ := json.Marshal(req)
+
+		path := fmt.Sprintf("/api/v1/projects/%d/change-request", projectID)
+		c, w := setupProjectContext(t, "PUT", path, body, db)
+		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
+		ChangeProject(svc)(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.SuccessCode, resp.Code)
+		dataMap, ok := resp.Data.(map[string]interface{})
+		require.True(t, ok, "data 应为 JSON object")
+		assert.Equal(t, "active", dataMap["status"])
+	})
+
+	t.Run("TC-HCP02-空reason拒绝", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		projectID := seedProjectViaService(t, db, "PRJ-HCP02")
+
+		budgetItems := []service.BudgetItemRequest{
+			{Category: model.BudgetCategoryPersonnel, Amount: 300000, CalculationBasis: "人工"},
+		}
+		req := service.ChangeRequestRequest{
+			BudgetItems: &budgetItems,
+			Reason:      "", // 空 reason
+		}
+		body, _ := json.Marshal(req)
+
+		path := fmt.Sprintf("/api/v1/projects/%d/change-request", projectID)
+		c, w := setupProjectContext(t, "PUT", path, body, db)
+		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
+		ChangeProject(svc)(c)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		var resp model.Response
+		json.Unmarshal(w.Body.Bytes(), &resp)
+		assert.Equal(t, model.ErrCodeParamValidation, resp.Code)
+	})
+
+	t.Run("TC-HCP03-非active状态拒绝", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		projectID := seedProjectViaService(t, db, "PRJ-HCP03")
+		setProjectStatus(t, db, projectID, model.ProjectStatusSuspended)
+
+		budgetItems := []service.BudgetItemRequest{
+			{Category: model.BudgetCategoryPersonnel, Amount: 300000, CalculationBasis: "人工"},
+		}
+		req := service.ChangeRequestRequest{
+			BudgetItems: &budgetItems,
+			Reason:      "暂停项目变更",
+		}
+		body, _ := json.Marshal(req)
+
+		path := fmt.Sprintf("/api/v1/projects/%d/change-request", projectID)
+		c, w := setupProjectContext(t, "PUT", path, body, db)
+		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
+		ChangeProject(svc)(c)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.ErrCodeProjectInvalidState, resp.Code)
+	})
+
+	t.Run("TC-HCP04-项目不存在", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		budgetItems := []service.BudgetItemRequest{
+			{Category: model.BudgetCategoryPersonnel, Amount: 10000, CalculationBasis: "人工"},
+		}
+		req := service.ChangeRequestRequest{
+			BudgetItems: &budgetItems,
+			Reason:      "变更原因",
+		}
+		body, _ := json.Marshal(req)
+
+		c, w := setupProjectContext(t, "PUT", "/api/v1/projects/99999/change-request", body, db)
+		c.Params = gin.Params{{Key: "project_id", Value: "99999"}}
+		ChangeProject(svc)(c)
+
+		assert.Equal(t, http.StatusNotFound, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.ErrCodeNotFound, resp.Code)
+	})
+
+	t.Run("TC-HCP05-无效project_id", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		body, _ := json.Marshal(service.ChangeRequestRequest{
+			Reason: "原因",
+		})
+
+		c, w := setupProjectContext(t, "PUT", "/api/v1/projects/abc/change-request", body, db)
+		c.Params = gin.Params{{Key: "project_id", Value: "abc"}}
+		ChangeProject(svc)(c)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		var resp model.Response
+		json.Unmarshal(w.Body.Bytes(), &resp)
+		assert.Equal(t, model.ErrCodeParamValidation, resp.Code)
+	})
+}
+
+// =============================================================================
+// TestHandler_ChangeApproveProject — 变更审批 Handler
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号       | 名称                 | 前置条件                               | 预期HTTP | 预期Code                     |
+// |-----------|---------------------|--------------------------------------|---------|-----------------------------|
+// | TC-HCAP01 | 变更审批通过          | 有 change_request 记录的项目            | 200     | 0                           |
+// | TC-HCAP02 | 变更审批驳回          | 有 change_request 记录的项目            | 200     | 0                           |
+// | TC-HCAP03 | 无待审批变更          | active项目（无 change_request 记录）    | 400     | ErrCodeParamValidation       |
+// | TC-HCAP04 | 项目不存在            | ID=99999                              | 404     | ErrCodeNotFound              |
+// | TC-HCAP05 | 无效project_id       | abc                                   | 400     | ErrCodeParamValidation       |
+
+func TestHandler_ChangeApproveProject(t *testing.T) {
+	svc := service.NewProjectService()
+
+	t.Run("TC-HCAP01-变更审批通过", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		projectID := seedProjectViaService(t, db, "PRJ-HCAP01")
+
+		// 先通过 service 层直接提交变更申请（创建 change_request 记录）
+		budgetItems := []service.BudgetItemRequest{
+			{Category: model.BudgetCategoryPersonnel, Amount: 200000, CalculationBasis: "人工"},
+			{Category: model.BudgetCategoryDesign, Amount: 50000, CalculationBasis: "设计"},
+		}
+		applyChangeReq := service.ChangeRequestRequest{
+			BudgetItems: &budgetItems,
+			Reason:      "变更审批测试",
+		}
+		_, err := svc.ApplyChange(t.Context(), db, projectID, applyChangeReq, "test-operator")
+		require.NoError(t, err, "ApplyChange 创建变更申请失败")
+
+		body := `{"approved":true,"comment":"同意变更"}`
+		path := fmt.Sprintf("/api/v1/projects/%d/change-approve", projectID)
+		c, w := setupProjectContext(t, "PUT", path, []byte(body), db)
+		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
+		ChangeApproveProject(svc)(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.SuccessCode, resp.Code)
+		dataMap, ok := resp.Data.(map[string]interface{})
+		require.True(t, ok, "data 应为 JSON object")
+		assert.Equal(t, "active", dataMap["status"])
+	})
+
+	t.Run("TC-HCAP02-变更审批驳回", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		projectID := seedProjectViaService(t, db, "PRJ-HCAP02")
+
+		budgetItems := []service.BudgetItemRequest{
+			{Category: model.BudgetCategoryPersonnel, Amount: 300000, CalculationBasis: "人工"},
+		}
+		applyChangeReq := service.ChangeRequestRequest{
+			BudgetItems: &budgetItems,
+			Reason:      "驳回测试",
+		}
+		_, err := svc.ApplyChange(t.Context(), db, projectID, applyChangeReq, "test-operator")
+		require.NoError(t, err, "ApplyChange 创建变更申请失败")
+
+		body := `{"approved":false,"comment":"驳回变更"}`
+		path := fmt.Sprintf("/api/v1/projects/%d/change-approve", projectID)
+		c, w := setupProjectContext(t, "PUT", path, []byte(body), db)
+		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
+		ChangeApproveProject(svc)(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.SuccessCode, resp.Code)
+		dataMap, ok := resp.Data.(map[string]interface{})
+		require.True(t, ok, "data 应为 JSON object")
+		assert.Equal(t, "active", dataMap["status"])
+	})
+
+	t.Run("TC-HCAP03-无待审批变更", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		projectID := seedProjectViaService(t, db, "PRJ-HCAP03")
+		// 项目为 active 但无 change_request 记录，变更审批应拒绝
+
+		body := `{"approved":true,"comment":""}`
+		path := fmt.Sprintf("/api/v1/projects/%d/change-approve", projectID)
+		c, w := setupProjectContext(t, "PUT", path, []byte(body), db)
+		c.Params = gin.Params{{Key: "project_id", Value: fmt.Sprintf("%d", projectID)}}
+		ChangeApproveProject(svc)(c)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.ErrCodeParamValidation, resp.Code)
+	})
+
+	t.Run("TC-HCAP04-项目不存在", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		body := `{"approved":true,"comment":""}`
+		c, w := setupProjectContext(t, "PUT", "/api/v1/projects/99999/change-approve", []byte(body), db)
+		c.Params = gin.Params{{Key: "project_id", Value: "99999"}}
+		ChangeApproveProject(svc)(c)
+
+		assert.Equal(t, http.StatusNotFound, w.Code)
+		var resp model.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, model.ErrCodeNotFound, resp.Code)
+	})
+
+	t.Run("TC-HCAP05-无效project_id", func(t *testing.T) {
+		db, cleanup := setupProjectHandlerDB(t)
+		defer cleanup()
+
+		body := `{"approved":true,"comment":""}`
+		c, w := setupProjectContext(t, "PUT", "/api/v1/projects/abc/change-approve", []byte(body), db)
+		c.Params = gin.Params{{Key: "project_id", Value: "abc"}}
+		ChangeApproveProject(svc)(c)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		var resp model.Response
+		json.Unmarshal(w.Body.Bytes(), &resp)
+		assert.Equal(t, model.ErrCodeParamValidation, resp.Code)
 	})
 }
 
