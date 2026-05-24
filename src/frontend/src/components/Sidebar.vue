@@ -161,7 +161,7 @@ const userRole = computed(() => userStore.userInfo?.role || localStorage.getItem
  * 普通员工隐藏"风控驾驶舱"菜单项
  */
 const filteredTenantMenus = computed(() => {
-  if (userRole.value === '普通员工') {
+  if (userRole.value === 'R2') {
     return TENANT_MENU_GROUPS.filter(g => g.index !== '/dashboard')
   }
   return TENANT_MENU_GROUPS

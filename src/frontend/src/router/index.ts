@@ -26,7 +26,6 @@ const router = createRouter({
     },
     {
       path: '/',
-      redirect: { name: 'ProjectList' },
       component: () => import('@/components/Layout.vue'),
       children: [
         // 平台管理（仅 platform 级用户可访问）
@@ -204,6 +203,24 @@ const router = createRouter({
 })
 
 /**
+ * 根据用户级别和角色获取默认首页路由
+ *
+ * platform 用户 → PlatformDashboard；R5 系统管理员 → UserManage；其他租户 → ProjectList
+ * @param level - 用户级别（platform / tenant）
+ * @param role - 用户角色标识
+ * @returns 默认路由名称
+ */
+function getDefaultRoute(level: string | null | undefined, role: string) {
+  if (level === 'platform') {
+    return { name: 'PlatformDashboard' }
+  }
+  if (role === 'R5') {
+    return { name: 'UserManage' }
+  }
+  return { name: 'ProjectList' }
+}
+
+/**
  * 全局前置守卫：鉴权 + 页面标题 + 层级保护 + 角色保护
  *
  * 检查顺序：
@@ -230,10 +247,7 @@ router.beforeEach((to, _from) => {
   // 2. 公开路由直接放行；已登录访问 login → 重定向首页
   if (to.meta.public) {
     if (token && to.name === 'Login' && !needChangePwd) {
-      if (userLevel === 'platform') {
-        return { name: 'PlatformDashboard' }
-      }
-      return { name: 'ProjectList' }
+      return getDefaultRoute(userLevel, userRole)
     }
     return true
   }
@@ -243,25 +257,27 @@ router.beforeEach((to, _from) => {
     return { name: 'Login' }
   }
 
-  // 4. needChangePassword → 强制跳转 /change-password
+  // 5. needChangePassword → 强制跳转 /change-password（优先于根路径跳转，避免双重重定向）
   if (needChangePwd && to.name !== 'ChangePassword') {
     return { name: 'ChangePassword' }
   }
 
-  // 5. level 路由保护
+  // 6. 根路径 `/` 根据角色跳转默认页面（避免无 child 的空白 Layout）
+  if (to.path === '/') {
+    return getDefaultRoute(userLevel, userRole)
+  }
+
+  // 7. level 路由保护
   const routeLevel = to.meta.level as string | undefined
   if (routeLevel && userLevel && routeLevel !== userLevel) {
     ElMessage.error('无权访问该页面')
-    if (userLevel === 'platform') {
-      return { name: 'PlatformDashboard' }
-    }
-    return { name: 'ProjectList' }
+    return getDefaultRoute(userLevel, userRole)
   }
 
-  // 6. role 路由保护：普通员工不可访问驾驶舱及管理类页面
-  if (userRole === '普通员工' && to.path.startsWith('/dashboard')) {
+  // 8. role 路由保护：R2 普通研发人员不可访问驾驶舱及管理类页面
+  if (userRole === 'R2' && to.path.startsWith('/dashboard')) {
     ElMessage.error('您没有权限访问该页面')
-    return { name: 'ProjectList' }
+    return getDefaultRoute(userLevel, userRole)
   }
 
   return true
