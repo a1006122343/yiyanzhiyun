@@ -56,7 +56,7 @@ func setupRegisteredRouter(t *testing.T, jwtSecret string) (*gin.Engine, func())
 	r := gin.New()
 	db := newSQLiteDB(t)
 
-	if err := RegisterRoutes(r, jwtSecret, 24, config.WeComConfig{}, db); err != nil {
+	if err := RegisterRoutes(r, jwtSecret, 24, config.WeComConfig{}, db, "./uploads", 50); err != nil {
 		sqlDB, _ := db.DB()
 		if sqlDB != nil {
 			sqlDB.Close()
@@ -117,7 +117,7 @@ func TestRegisterRoutes_NilDB(t *testing.T) {
 				t.Logf("db=nil 触发 panic（符合预期，gormadapter.NewAdapterByDB(nil) 空指针引用）: %v", rec)
 			}
 		}()
-		registrationErr = RegisterRoutes(r, "test-secret", 24, config.WeComConfig{}, nil)
+		registrationErr = RegisterRoutes(r, "test-secret", 24, config.WeComConfig{}, nil, "./uploads", 50)
 	}()
 
 	// 异常路径：要么 panic，要么返回错误
@@ -178,7 +178,7 @@ func TestRegisterRoutes_EmptyJWTSecret(t *testing.T) {
 //	Tenant:      83  (F0认证2 + 通知2 + F1项目11 + F2工时11 + F3费用10 +
 //	                   F4辅助账6 + F5物料15 + F6驾驶舱4 + F7管理16 + F8托管6)
 //	总计:        93
-const expectedRouteCount = 93
+const expectedRouteCount = 94
 
 // TestRegisterRoutes_RouteCount 验证已注册路由总数
 //
@@ -503,7 +503,7 @@ func TestRegisterRoutes_PartialRegistration_NilDB(t *testing.T) {
 	// 捕获 db=nil 触发的 panic，前序路由已在 panic 前注册
 	func() {
 		defer func() { recover() }()
-		RegisterRoutes(r, "test-secret", 24, config.WeComConfig{}, nil)
+		RegisterRoutes(r, "test-secret", 24, config.WeComConfig{}, nil, "./uploads", 50)
 	}()
 
 	routes := r.Routes()

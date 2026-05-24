@@ -65,7 +65,7 @@ const router = createRouter({
           meta: { title: '项目管理', level: 'tenant' },
         },
         {
-          path: 'projects/:code',
+          path: 'projects/:project_id',
           name: 'ProjectDetail',
           component: () => import('@/views/project/ProjectDetail.vue'),
           meta: { title: '项目详情', level: 'tenant' },

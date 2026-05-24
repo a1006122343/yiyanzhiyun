@@ -236,18 +236,11 @@ func TestStub_ListIntangibleAssets(t *testing.T) {
 
 // W5-1: CreateProject / ListProjects / GetProject / UpdateProject 已从桩函数重构为闭包注入模式，
 // 需要 ProjectService 实例 + DB 事务，不再作为桩函数测试。完整测试见 project_integration_test.go。
+// W5-2: SuspendProject / ResumeProject / CompleteProject / AcceptProject 已从桩函数重构为闭包注入模式，
+// 需要 ProjectService 实例 + DB 事务，不再作为桩函数测试。
+// W5-5: UploadAttachment 已从桩函数重构为闭包注入模式，
+// 需要 ProjectService 实例 + uploadDir + maxSizeMB 参数，不再作为桩函数测试。
 func TestStub_ApproveProject(t *testing.T) {
 	callStubAndAssert(t, "ApproveProject", ApproveProject(nil))
 }
-func TestStub_SuspendProject(t *testing.T) {
-	callStubAndAssert(t, "SuspendProject", SuspendProject(nil))
-}
-func TestStub_ResumeProject(t *testing.T) { callStubAndAssert(t, "ResumeProject", ResumeProject(nil)) }
-func TestStub_CompleteProject(t *testing.T) {
-	callStubAndAssert(t, "CompleteProject", CompleteProject(nil))
-}
-func TestStub_AcceptProject(t *testing.T) { callStubAndAssert(t, "AcceptProject", AcceptProject(nil)) }
 func TestStub_ChangeProject(t *testing.T) { callStubAndAssert(t, "ChangeProject", ChangeProject(nil)) }
-func TestStub_UploadAttachment(t *testing.T) {
-	callStubAndAssert(t, "UploadAttachment", UploadAttachment(nil))
-}

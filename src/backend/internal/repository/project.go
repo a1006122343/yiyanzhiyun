@@ -134,3 +134,20 @@ func (r *ProjectRepo) ListWithFilter(page, pageSize int, status, projectType, ke
 func (r *ProjectRepo) Updates(id uint64, updates map[string]interface{}) error {
 	return r.DB().Model(&model.Project{}).Where("project_id = ?", id).Updates(updates).Error
 }
+
+// UpdateStatusAtomic 原子更新项目状态
+//
+// 功能描述：使用 WHERE 条件同时匹配 project_id 和当前状态，
+// 通过 RowsAffected 判断是否更新成功，避免并发状态冲突。
+//
+// @param id uint64 项目 ID（project_id）
+// @param fromStatus string 当前状态（前置条件）
+// @param toStatus string 目标状态
+// @return int64 受影响行数（1=更新成功，0=前置条件不满足）
+// @return error 数据库执行失败时返回错误
+func (r *ProjectRepo) UpdateStatusAtomic(id uint64, fromStatus, toStatus string) (int64, error) {
+	result := r.DB().Model(&model.Project{}).
+		Where("project_id = ? AND status = ?", id, fromStatus).
+		Update("status", toStatus)
+	return result.RowsAffected, result.Error
+}

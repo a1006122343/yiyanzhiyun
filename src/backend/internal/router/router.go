@@ -26,8 +26,10 @@ import (
 // @param expireHours int Token 过期时间（小时）
 // @param wecomCfg config.WeComConfig 企业微信配置
 // @param db *gorm.DB 数据库实例（用于初始化 Casbin Enforcer）
+// @param uploadDir string 附件上传根目录
+// @param maxSizeMB int64 单文件最大大小（MB）
 // @return error 路由注册或 Casbin 初始化失败时返回错误
-func RegisterRoutes(r *gin.Engine, jwtSecret string, expireHours int, wecomCfg config.WeComConfig, db *gorm.DB) error {
+func RegisterRoutes(r *gin.Engine, jwtSecret string, expireHours int, wecomCfg config.WeComConfig, db *gorm.DB, uploadDir string, maxSizeMB int64) error {
 	slog.Info("开始注册路由")
 
 	// 初始化认证服务（供公开路由和租户路由共用）
@@ -104,7 +106,8 @@ func RegisterRoutes(r *gin.Engine, jwtSecret string, expireHours int, wecomCfg c
 			tenant.PUT("/projects/:project_id/complete", handler.CompleteProject(projectSvc))
 			tenant.PUT("/projects/:project_id/accept", handler.AcceptProject(projectSvc))
 			tenant.PUT("/projects/:project_id/change", handler.ChangeProject(projectSvc))
-			tenant.POST("/projects/:project_id/attachment", handler.UploadAttachment(projectSvc))
+			tenant.POST("/projects/:project_id/attachment", handler.UploadAttachment(projectSvc, uploadDir, maxSizeMB))
+			tenant.GET("/projects/:project_id/attachments/:attachment_id/download", handler.DownloadAttachment(projectSvc))
 
 			// F2 工时管理
 			tenant.POST("/timesheets", handler.CreateTimesheet)

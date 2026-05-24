@@ -40,7 +40,17 @@ func main() {
 	r.Use(middleware.RequestID())
 	r.Use(middleware.Logger())
 
-	if err := router.RegisterRoutes(r, cfg.JWT.Secret, cfg.JWT.ExpireHours, cfg.WeCom, db); err != nil {
+	// 附件上传目录与大小限制（提供默认值）
+	uploadDir := cfg.Upload.Dir
+	if uploadDir == "" {
+		uploadDir = "./uploads"
+	}
+	maxSizeMB := cfg.Upload.MaxSizeMB
+	if maxSizeMB <= 0 {
+		maxSizeMB = 50
+	}
+
+	if err := router.RegisterRoutes(r, cfg.JWT.Secret, cfg.JWT.ExpireHours, cfg.WeCom, db, uploadDir, maxSizeMB); err != nil {
 		logFatal("路由注册失败", err)
 	}
 

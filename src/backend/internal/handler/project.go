@@ -1,9 +1,9 @@
 // F1 项目管理处理器（闭包注入版本）
 //
-// 功能描述：处理项目 CRUD、状态流转、变更审批等 HTTP 请求。
+// 功能描述：处理项目 CRUD、状态流转、变更审批、附件上传等 HTTP 请求。
 // W5-1 实现 4 个核心 CRUD 端点（CreateProject / ListProjects / GetProject / UpdateProject），
-// 其余 7 个端点（审批/暂停/恢复/结项/验收/变更/附件）为 W6-1 保留桩。
-// 每个处理器以闭包形式返回 gin.HandlerFunc，通过参数注入 ProjectService。
+// W5-2 实现 4 个状态操作端点（SuspendProject / ResumeProject / CompleteProject / AcceptProject），
+// 其余端点（审批/变更/附件）为后续迭代保留桩。
 //
 // 作者：易研智云团队
 // 使用场景：R1 项目经理操作项目管理功能
@@ -12,6 +12,7 @@ package handler
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -42,10 +43,14 @@ func mapProjectServiceError(err error) (int, int) {
 		return http.StatusNotFound, model.ErrCodeNotFound
 	case errors.Is(err, service.ErrProjectNotActive):
 		return http.StatusBadRequest, model.ErrCodeProjectInvalidState
+	case errors.Is(err, service.ErrInvalidStateTransition):
+		return http.StatusBadRequest, model.ErrCodeProjectInvalidState
 	case errors.Is(err, service.ErrInvalidDates),
 		errors.Is(err, service.ErrNoBudgetItems),
 		errors.Is(err, service.ErrInvalidProjectType),
-		errors.Is(err, service.ErrInvalidBudgetCategory):
+		errors.Is(err, service.ErrInvalidBudgetCategory),
+		errors.Is(err, service.ErrInvalidFileType),
+		errors.Is(err, service.ErrFileSizeExceeded):
 		return http.StatusBadRequest, model.ErrCodeParamValidation
 	default:
 		return http.StatusInternalServerError, model.ErrCodeInternalServer
@@ -219,7 +224,7 @@ func UpdateProject(svc *service.ProjectService) gin.HandlerFunc {
 	}
 }
 
-// ==================== W6-1 保留桩 ====================
+// ==================== 状态操作 & 保留桩 ====================
 
 // ApproveProject 审批项目（W6-1 实现）
 //
@@ -229,36 +234,144 @@ func ApproveProject(svc *service.ProjectService) gin.HandlerFunc {
 	return func(c *gin.Context) { NotImplemented(c) }
 }
 
-// SuspendProject 暂停项目（W6-1 实现）
+// SuspendProject 暂停项目
+//
+// 功能描述：解析 URL 路径参数 :project_id，从 gin.Context 获取事务 db，
+// 调用 ProjectService.SuspendProject 将项目状态从 active 变更为 suspended。
 //
 // @param svc *service.ProjectService 项目管理服务实例
 // @return gin.HandlerFunc HTTP 处理器
 func SuspendProject(svc *service.ProjectService) gin.HandlerFunc {
-	return func(c *gin.Context) { NotImplemented(c) }
+	return func(c *gin.Context) {
+		projectID, err := strconv.ParseUint(c.Param("project_id"), 10, 64)
+		if err != nil {
+			logger.FromContext(c).Warn("暂停项目-项目ID格式错误", "param", c.Param("project_id"))
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "项目ID格式错误")
+			return
+		}
+
+		db := c.MustGet("db").(*gorm.DB)
+
+		resp, err := svc.SuspendProject(c.Request.Context(), db, projectID)
+		if err != nil {
+			if errors.Is(err, service.ErrProjectNotFound) {
+				logger.FromContext(c).Warn("暂停项目-项目不存在", "projectId", projectID)
+			} else if errors.Is(err, service.ErrInvalidStateTransition) {
+				logger.FromContext(c).Warn("暂停项目-状态不允许", "projectId", projectID)
+			} else {
+				logger.FromContext(c).Error("暂停项目失败", "error", err, "projectId", projectID)
+			}
+			httpStatus, code := mapProjectServiceError(err)
+			Error(c, httpStatus, code, model.ErrorMessage(code))
+			return
+		}
+		Success(c, resp)
+	}
 }
 
-// ResumeProject 恢复项目（W6-1 实现）
+// ResumeProject 恢复项目
+//
+// 功能描述：解析 URL 路径参数 :project_id，从 gin.Context 获取事务 db，
+// 调用 ProjectService.ResumeProject 将项目状态从 suspended 变更为 active。
 //
 // @param svc *service.ProjectService 项目管理服务实例
 // @return gin.HandlerFunc HTTP 处理器
 func ResumeProject(svc *service.ProjectService) gin.HandlerFunc {
-	return func(c *gin.Context) { NotImplemented(c) }
+	return func(c *gin.Context) {
+		projectID, err := strconv.ParseUint(c.Param("project_id"), 10, 64)
+		if err != nil {
+			logger.FromContext(c).Warn("恢复项目-项目ID格式错误", "param", c.Param("project_id"))
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "项目ID格式错误")
+			return
+		}
+
+		db := c.MustGet("db").(*gorm.DB)
+
+		resp, err := svc.ResumeProject(c.Request.Context(), db, projectID)
+		if err != nil {
+			if errors.Is(err, service.ErrProjectNotFound) {
+				logger.FromContext(c).Warn("恢复项目-项目不存在", "projectId", projectID)
+			} else if errors.Is(err, service.ErrInvalidStateTransition) {
+				logger.FromContext(c).Warn("恢复项目-状态不允许", "projectId", projectID)
+			} else {
+				logger.FromContext(c).Error("恢复项目失败", "error", err, "projectId", projectID)
+			}
+			httpStatus, code := mapProjectServiceError(err)
+			Error(c, httpStatus, code, model.ErrorMessage(code))
+			return
+		}
+		Success(c, resp)
+	}
 }
 
-// CompleteProject 申请结项（W6-1 实现）
+// CompleteProject 申请结项
+//
+// 功能描述：解析 URL 路径参数 :project_id，从 gin.Context 获取事务 db，
+// 调用 ProjectService.ApplyComplete 将项目状态从 active 变更为 pending_acceptance。
 //
 // @param svc *service.ProjectService 项目管理服务实例
 // @return gin.HandlerFunc HTTP 处理器
 func CompleteProject(svc *service.ProjectService) gin.HandlerFunc {
-	return func(c *gin.Context) { NotImplemented(c) }
+	return func(c *gin.Context) {
+		projectID, err := strconv.ParseUint(c.Param("project_id"), 10, 64)
+		if err != nil {
+			logger.FromContext(c).Warn("申请结项-项目ID格式错误", "param", c.Param("project_id"))
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "项目ID格式错误")
+			return
+		}
+
+		db := c.MustGet("db").(*gorm.DB)
+
+		resp, err := svc.ApplyComplete(c.Request.Context(), db, projectID)
+		if err != nil {
+			if errors.Is(err, service.ErrProjectNotFound) {
+				logger.FromContext(c).Warn("申请结项-项目不存在", "projectId", projectID)
+			} else if errors.Is(err, service.ErrInvalidStateTransition) {
+				logger.FromContext(c).Warn("申请结项-状态不允许", "projectId", projectID)
+			} else {
+				logger.FromContext(c).Error("申请结项失败", "error", err, "projectId", projectID)
+			}
+			httpStatus, code := mapProjectServiceError(err)
+			Error(c, httpStatus, code, model.ErrorMessage(code))
+			return
+		}
+		Success(c, resp)
+	}
 }
 
-// AcceptProject 验收项目（W6-1 实现）
+// AcceptProject 验收项目
+//
+// 功能描述：解析 URL 路径参数 :project_id，从 gin.Context 获取事务 db，
+// 调用 ProjectService.AcceptProject 将项目状态从 pending_acceptance 变更为 completed。
 //
 // @param svc *service.ProjectService 项目管理服务实例
 // @return gin.HandlerFunc HTTP 处理器
 func AcceptProject(svc *service.ProjectService) gin.HandlerFunc {
-	return func(c *gin.Context) { NotImplemented(c) }
+	return func(c *gin.Context) {
+		projectID, err := strconv.ParseUint(c.Param("project_id"), 10, 64)
+		if err != nil {
+			logger.FromContext(c).Warn("验收项目-项目ID格式错误", "param", c.Param("project_id"))
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "项目ID格式错误")
+			return
+		}
+
+		db := c.MustGet("db").(*gorm.DB)
+
+		resp, err := svc.AcceptProject(c.Request.Context(), db, projectID)
+		if err != nil {
+			if errors.Is(err, service.ErrProjectNotFound) {
+				logger.FromContext(c).Warn("验收项目-项目不存在", "projectId", projectID)
+			} else if errors.Is(err, service.ErrInvalidStateTransition) {
+				logger.FromContext(c).Warn("验收项目-状态不允许", "projectId", projectID)
+			} else {
+				logger.FromContext(c).Error("验收项目失败", "error", err, "projectId", projectID)
+			}
+			httpStatus, code := mapProjectServiceError(err)
+			Error(c, httpStatus, code, model.ErrorMessage(code))
+			return
+		}
+		Success(c, resp)
+	}
 }
 
 // ChangeProject 项目变更申请（W6-1 实现）
@@ -269,10 +382,110 @@ func ChangeProject(svc *service.ProjectService) gin.HandlerFunc {
 	return func(c *gin.Context) { NotImplemented(c) }
 }
 
-// UploadAttachment 上传附件（W5-5 实现）
+// UploadAttachment 上传项目附件
+//
+// 功能描述：解析 URL 路径参数 :project_id，从 multipart form 中读取文件，
+// 校验 MIME 类型和文件大小后存储文件并创建附件记录。
+//
+// @param svc *service.ProjectService 项目管理服务实例
+// @param uploadDir string 上传根目录
+// @param maxSizeMB int64 单文件最大大小（MB）
+// @return gin.HandlerFunc HTTP 处理器
+func UploadAttachment(svc *service.ProjectService, uploadDir string, maxSizeMB int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		// 1. 解析 project_id
+		projectID, err := strconv.ParseUint(c.Param("project_id"), 10, 64)
+		if err != nil {
+			logger.FromContext(c).Warn("上传附件-项目ID格式错误", "param", c.Param("project_id"))
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "项目ID格式错误")
+			return
+		}
+
+		// 2. 从 multipart form 获取文件
+		fileHeader, err := c.FormFile("file")
+		if err != nil {
+			logger.FromContext(c).Warn("上传附件-获取文件失败", "error", err)
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "请选择要上传的文件")
+			return
+		}
+
+		// 3. 获取 db 和操作者账号
+		db := c.MustGet("db").(*gorm.DB)
+		userID, exists := c.Get("user_id")
+		if !exists {
+			Error(c, http.StatusUnauthorized, model.ErrCodeNoPermission, "未获取到用户信息")
+			return
+		}
+		operatorAccount, ok := userID.(string)
+		if !ok {
+			operatorAccount = fmt.Sprintf("%v", userID)
+		}
+
+		// 4. 调用 service 层上传附件
+		resp, err := svc.UploadAttachment(c.Request.Context(), db, projectID,
+			fileHeader, operatorAccount, uploadDir, maxSizeMB)
+		if err != nil {
+			if errors.Is(err, service.ErrProjectNotFound) {
+				logger.FromContext(c).Warn("上传附件-项目不存在", "projectId", projectID)
+			} else {
+				logger.FromContext(c).Error("上传附件失败", "error", err, "projectId", projectID)
+			}
+			httpStatus, code := mapProjectServiceError(err)
+			Error(c, httpStatus, code, model.ErrorMessage(code))
+			return
+		}
+		Success(c, resp)
+	}
+}
+
+// DownloadAttachment 下载/预览项目附件
+//
+// 功能描述：通过 project_id 和 attachment_id 查询附件记录，
+// 校验归属后设置正确的 Content-Type 和 Content-Disposition 头，
+// 支持 PDF/图片在线预览（inline）或其他文件下载（attachment）。
 //
 // @param svc *service.ProjectService 项目管理服务实例
 // @return gin.HandlerFunc HTTP 处理器
-func UploadAttachment(svc *service.ProjectService) gin.HandlerFunc {
-	return func(c *gin.Context) { NotImplemented(c) }
+func DownloadAttachment(svc *service.ProjectService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		projectID, err := strconv.ParseUint(c.Param("project_id"), 10, 64)
+		if err != nil {
+			logger.FromContext(c).Warn("下载附件-项目ID格式错误", "param", c.Param("project_id"))
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "项目ID格式错误")
+			return
+		}
+		attachmentID, err := strconv.ParseUint(c.Param("attachment_id"), 10, 64)
+		if err != nil {
+			logger.FromContext(c).Warn("下载附件-附件ID格式错误", "param", c.Param("attachment_id"))
+			Error(c, http.StatusBadRequest, model.ErrCodeParamValidation, "附件ID格式错误")
+			return
+		}
+
+		db := c.MustGet("db").(*gorm.DB)
+
+		att, err := svc.GetAttachment(c.Request.Context(), db, projectID, attachmentID)
+		if err != nil {
+			if errors.Is(err, service.ErrProjectNotFound) {
+				logger.FromContext(c).Warn("下载附件-附件不存在", "projectId", projectID, "attachmentId", attachmentID)
+			} else {
+				logger.FromContext(c).Error("下载附件失败", "error", err, "projectId", projectID, "attachmentId", attachmentID)
+			}
+			httpStatus, code := mapProjectServiceError(err)
+			Error(c, httpStatus, code, model.ErrorMessage(code))
+			return
+		}
+
+		// PDF 和图片支持在线预览，其他文件触发下载
+		inlineTypes := map[string]bool{
+			"application/pdf": true,
+			"image/jpeg":      true,
+			"image/png":       true,
+		}
+		if inlineTypes[att.MimeType] {
+			c.Header("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"", att.OriginalName))
+		} else {
+			c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", att.OriginalName))
+		}
+		c.File(att.FilePath)
+	}
 }

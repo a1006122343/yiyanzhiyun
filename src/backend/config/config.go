@@ -13,6 +13,7 @@ type Config struct {
 	WeCom    WeComConfig    `yaml:"wecom"`    // 企业微信集成配置
 	Log      LogConfig      `yaml:"log"`      // 日志配置
 	CORS     CORSConfig     `yaml:"cors"`     // 跨域配置
+	Upload   UploadConfig   `yaml:"upload"`   // 文件上传配置
 }
 
 // ServerConfig 服务器配置
@@ -60,4 +61,10 @@ type LogConfig struct {
 	Output   string `yaml:"output"`    // 输出目标：file / stdout / both
 	FilePath string `yaml:"file_path"` // 文件日志路径
 	MaxAge   int    `yaml:"max_age"`   // 日志保留天数（预留，日志轮转时使用）
+}
+
+// UploadConfig 文件上传配置
+type UploadConfig struct {
+	Dir       string `yaml:"dir"`         // 上传目录路径
+	MaxSizeMB int64  `yaml:"max_size_mb"` // 单文件最大大小（MB）
 }

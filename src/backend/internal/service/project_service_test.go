@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm"
 
 	"yiyan-backend/internal/model"
+	"yiyan-backend/internal/repository"
 )
 
 // ==================== 测试辅助函数 ====================
@@ -39,8 +40,8 @@ func setupProjectServiceDB(t *testing.T) (*gorm.DB, func()) {
 		t.Fatalf("创建内存 SQLite 失败: %v", err)
 	}
 
-	// 自动迁移项目相关表
-	if err := gormDB.AutoMigrate(&model.Project{}, &model.ProjectBudget{}); err != nil {
+	// 自动迁移项目相关表（W5-5: 增加 project_attachment）
+	if err := gormDB.AutoMigrate(&model.Project{}, &model.ProjectBudget{}, &model.ProjectAttachment{}); err != nil {
 		t.Fatalf("AutoMigrate 失败: %v", err)
 	}
 
@@ -1277,6 +1278,548 @@ func TestUpdateProjectDBErrors(t *testing.T) {
 func TestMapProjectServiceError(t *testing.T) {
 	// 注意: mapProjectServiceError 定义在 handler/project.go 中，这里引入 handler 包测试
 	// 本测试用于文档记录，实际测试见 handler/project_test.go
+}
+
+// =============================================================================
+// TestIsValidProjectStatusTransition — 状态机转换合法性校验
+// =============================================================================
+//
+// 控制流图（CFG）：
+//
+//	P1: from="completed"                         → return false（终态不可变更）
+//	P2: from==to                                  → return true（同名幂等）
+//	P3: from="pending_approval"                   → to=="active"? T→true, F→false
+//	P4: from="active"                             → to=="suspended"|"pending_acceptance"? T→true, F→false
+//	P5: from="suspended"                          → to=="active"? T→true, F→false
+//	P6: from="pending_acceptance"                 → to=="completed"? T→true, F→false
+//	P7: from=unknown                              → return false（default）
+//
+// 测试用例表：
+//
+// | 编号     | 名称                                    | 路径/等价类/边界值             | from                     | to                       | 预期  |
+// |----------|----------------------------------------|------------------------------|--------------------------|--------------------------|------|
+// | TC-ST01  | pending_approval→active 合法            | P3-合法分支                   | pending_approval         | active                   | true |
+// | TC-ST02  | pending_approval→suspended 非法         | P3-非法分支                   | pending_approval         | suspended                | false |
+// | TC-ST03  | active→suspended 合法                   | P4-合法分支1                  | active                   | suspended                | true |
+// | TC-ST04  | active→pending_acceptance 合法          | P4-合法分支2                  | active                   | pending_acceptance       | true |
+// | TC-ST05  | active→completed 非法                   | P4-非法分支                   | active                   | completed                | false |
+// | TC-ST06  | active→pending_approval 非法            | P4-非法分支                   | active                   | pending_approval         | false |
+// | TC-ST07  | suspended→active 合法                   | P5-合法分支                   | suspended                | active                   | true |
+// | TC-ST08  | suspended→pending_acceptance 非法       | P5-非法分支                   | suspended                | pending_acceptance       | false |
+// | TC-ST09  | pending_acceptance→completed 合法       | P6-合法分支                   | pending_acceptance       | completed                | true |
+// | TC-ST10  | pending_acceptance→active 非法          | P6-非法分支                   | pending_acceptance       | active                   | false |
+// | TC-ST11  | completed→任意终态拒绝                  | P1-终态拒绝                   | completed                | active                   | false |
+// | TC-ST12  | completed→自身被P1拦截                  | P1-终态拒绝(优先级>P2)        | completed                | completed                | false |
+// | TC-ST13  | pending_approval 幂等                   | P2-幂等                       | pending_approval         | pending_approval         | true |
+// | TC-ST14  | active 幂等                              | P2-幂等                       | active                   | active                   | true |
+// | TC-ST15  | suspended 幂等                           | P2-幂等                       | suspended                | suspended                | true |
+// | TC-ST16  | pending_acceptance 幂等                  | P2-幂等                       | pending_acceptance       | pending_acceptance       | true |
+// | TC-ST17  | 空字符串 from                            | 边界值                        | ""                       | active                  | false |
+// | TC-ST18  | 空字符串 to                              | 边界值                        | active                   | ""                      | false |
+// | TC-ST19  | 空字符串 both                            | 边界值（双空→P2幂等）          | ""                       | ""                      | true |
+// | TC-ST20  | 未知状态 from                            | 无效等价类+P7 default          | "unknown"                | active                  | false |
+// | TC-ST21  | 未知状态 to                              | 无效等价类+P7 default          | active                   | "unknown"               | false |
+// | TC-ST22  | suspended→completed 跨状态非法            | 跳转非法                      | suspended                | completed                | false |
+// | TC-ST23  | pending_approval→pending_acceptance 跳转 | 跳转非法                      | pending_approval         | pending_acceptance       | false |
+// | TC-ST24  | pending_approval→completed 跳转          | 跳转非法                      | pending_approval         | completed                | false |
+
+func TestIsValidProjectStatusTransition(t *testing.T) {
+	tests := []struct {
+		name string
+		from string
+		to   string
+		want bool
+	}{
+		// --- 合法转换 ---
+		{"TC-ST01-pending_approval→active 合法", model.ProjectStatusPendingApproval, model.ProjectStatusActive, true},
+		{"TC-ST03-active→suspended 合法", model.ProjectStatusActive, model.ProjectStatusSuspended, true},
+		{"TC-ST04-active→pending_acceptance 合法", model.ProjectStatusActive, model.ProjectStatusPendingAcceptance, true},
+		{"TC-ST07-suspended→active 合法", model.ProjectStatusSuspended, model.ProjectStatusActive, true},
+		{"TC-ST09-pending_acceptance→completed 合法", model.ProjectStatusPendingAcceptance, model.ProjectStatusCompleted, true},
+		// --- 非法转换 ---
+		{"TC-ST02-pending_approval→suspended 非法", model.ProjectStatusPendingApproval, model.ProjectStatusSuspended, false},
+		{"TC-ST05-active→completed 非法", model.ProjectStatusActive, model.ProjectStatusCompleted, false},
+		{"TC-ST06-active→pending_approval 非法", model.ProjectStatusActive, model.ProjectStatusPendingApproval, false},
+		{"TC-ST08-suspended→pending_acceptance 非法", model.ProjectStatusSuspended, model.ProjectStatusPendingAcceptance, false},
+		{"TC-ST10-pending_acceptance→active 非法", model.ProjectStatusPendingAcceptance, model.ProjectStatusActive, false},
+		// --- 终态 completed ---
+		{"TC-ST11-completed→active 终态拒绝", model.ProjectStatusCompleted, model.ProjectStatusActive, false},
+		{"TC-ST12-completed→自身被P1拦截", model.ProjectStatusCompleted, model.ProjectStatusCompleted, false},
+		// --- 同名幂等（除 completed 外） ---
+		{"TC-ST13-pending_approval 幂等", model.ProjectStatusPendingApproval, model.ProjectStatusPendingApproval, true},
+		{"TC-ST14-active 幂等", model.ProjectStatusActive, model.ProjectStatusActive, true},
+		{"TC-ST15-suspended 幂等", model.ProjectStatusSuspended, model.ProjectStatusSuspended, true},
+		{"TC-ST16-pending_acceptance 幂等", model.ProjectStatusPendingAcceptance, model.ProjectStatusPendingAcceptance, true},
+		// --- 边界值：空字符串 ---
+		{"TC-ST17-空from", "", model.ProjectStatusActive, false},
+		{"TC-ST18-空to", model.ProjectStatusActive, "", false},
+		{"TC-ST19-双空幂等", "", "", true},
+		// --- 无效等价类：未知状态 ---
+		{"TC-ST20-未知from", "unknown", model.ProjectStatusActive, false},
+		{"TC-ST21-未知to", model.ProjectStatusActive, "unknown", false},
+		// --- 跨状态非法 ---
+		{"TC-ST22-suspended→completed 跨状态非法", model.ProjectStatusSuspended, model.ProjectStatusCompleted, false},
+		{"TC-ST23-pending_approval→pending_acceptance 跨状态", model.ProjectStatusPendingApproval, model.ProjectStatusPendingAcceptance, false},
+		{"TC-ST24-pending_approval→completed 跨状态", model.ProjectStatusPendingApproval, model.ProjectStatusCompleted, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := isValidProjectStatusTransition(tt.from, tt.to)
+			assert.Equal(t, tt.want, got, "from=%q to=%q 预期=%v 实际=%v", tt.from, tt.to, tt.want, got)
+		})
+	}
+}
+
+// =============================================================================
+// TestTransitionStatus — 通用状态变更（集成测试）
+// =============================================================================
+//
+// 控制流图（CFG）：
+//
+//	P1: FindByID成功 → status!=target → 合法转换 → UpdateStatusAtomic成功(rows=1) → 重查成功 → 返回
+//	P2: FindByID成功 → status==target → 幂等短接返回
+//	P3: FindByID→ErrRecordNotFound → ErrProjectNotFound
+//	P4: FindByID→其他DB错误 → error传递
+//	P5: FindByID成功 → status!=target → 非法转换 → ErrInvalidStateTransition
+//	P6: FindByID成功 → status!=target → 合法转换 → UpdateStatusAtomic失败 → error
+//	P7: FindByID成功 → status!=target → 合法转换 → UpdateStatusAtomic rows=0 → ErrInvalidStateTransition
+//	P8: FindByID成功 → status!=target → 合法转换 → UpdateStatusAtomic成功 → 重查失败 → error
+//
+// 测试用例表：
+//
+// | 编号     | 名称                                    | 路径     | 初始状态              | 目标状态            | 预期结果                     |
+// |----------|----------------------------------------|---------|----------------------|--------------------|-----------------------------|
+// | TC-TS01  | 正常 active→suspended                   | P1      | active               | suspended           | 成功,status=suspended       |
+// | TC-TS02  | 正常 suspended→active                   | P1      | suspended            | active              | 成功,status=active          |
+// | TC-TS03  | 正常 active→pending_acceptance          | P1      | active               | pending_acceptance  | 成功,status=pending_acceptance|
+// | TC-TS04  | 正常 pending_acceptance→completed       | P1      | pending_acceptance   | completed           | 成功,status=completed       |
+// | TC-TS05  | 幂等 active→active                      | P2      | active               | active              | 成功(无变更)                 |
+// | TC-TS06  | 幂等 suspended→suspended                | P2      | suspended            | suspended           | 成功(无变更)                 |
+// | TC-TS07  | 项目不存在                               | P3      | N/A                  | suspended           | ErrProjectNotFound          |
+// | TC-TS08  | 非法 active→completed                    | P5      | active               | completed           | ErrInvalidStateTransition   |
+// | TC-TS09  | 非法 completed→active（终态）            | P5      | completed            | active              | ErrInvalidStateTransition   |
+// | TC-TS10  | 非法 suspended→pending_acceptance       | P5      | suspended            | pending_acceptance  | ErrInvalidStateTransition   |
+// | TC-TS11  | FindByID DB错误                          | P4      | N/A                  | suspended           | error(非sentinel)           |
+
+func TestTransitionStatus(t *testing.T) {
+	svc := newTestProjectService()
+
+	tests := []struct {
+		name         string
+		seedStatus   string // 前置项目状态
+		targetStatus string
+		skipSeed     bool // 跳过创建项目（测试不存在）
+		closeDB      bool // 关闭 DB 连接测试 DB 错误
+		wantErr      bool
+		wantErrType  error
+		wantStatus   string // 成功后期望的状态
+	}{
+		{
+			name:         "TC-TS01-正常active→suspended",
+			seedStatus:   model.ProjectStatusActive,
+			targetStatus: model.ProjectStatusSuspended,
+			wantStatus:   model.ProjectStatusSuspended,
+		},
+		{
+			name:         "TC-TS02-正常suspended→active",
+			seedStatus:   model.ProjectStatusSuspended,
+			targetStatus: model.ProjectStatusActive,
+			wantStatus:   model.ProjectStatusActive,
+		},
+		{
+			name:         "TC-TS03-正常active→pending_acceptance",
+			seedStatus:   model.ProjectStatusActive,
+			targetStatus: model.ProjectStatusPendingAcceptance,
+			wantStatus:   model.ProjectStatusPendingAcceptance,
+		},
+		{
+			name:         "TC-TS04-正常pending_acceptance→completed",
+			seedStatus:   model.ProjectStatusPendingAcceptance,
+			targetStatus: model.ProjectStatusCompleted,
+			wantStatus:   model.ProjectStatusCompleted,
+		},
+		{
+			name:         "TC-TS05-幂等active→active",
+			seedStatus:   model.ProjectStatusActive,
+			targetStatus: model.ProjectStatusActive,
+			wantStatus:   model.ProjectStatusActive,
+		},
+		{
+			name:         "TC-TS06-幂等suspended→suspended",
+			seedStatus:   model.ProjectStatusSuspended,
+			targetStatus: model.ProjectStatusSuspended,
+			wantStatus:   model.ProjectStatusSuspended,
+		},
+		{
+			name:         "TC-TS07-项目不存在",
+			skipSeed:     true,
+			targetStatus: model.ProjectStatusSuspended,
+			wantErr:      true,
+			wantErrType:  ErrProjectNotFound,
+		},
+		{
+			name:         "TC-TS08-非法active→completed",
+			seedStatus:   model.ProjectStatusActive,
+			targetStatus: model.ProjectStatusCompleted,
+			wantErr:      true,
+			wantErrType:  ErrInvalidStateTransition,
+		},
+		{
+			name:         "TC-TS09-非法completed→active（终态拒绝）",
+			seedStatus:   model.ProjectStatusCompleted,
+			targetStatus: model.ProjectStatusActive,
+			wantErr:      true,
+			wantErrType:  ErrInvalidStateTransition,
+		},
+		{
+			name:         "TC-TS10-非法suspended→pending_acceptance",
+			seedStatus:   model.ProjectStatusSuspended,
+			targetStatus: model.ProjectStatusPendingAcceptance,
+			wantErr:      true,
+			wantErrType:  ErrInvalidStateTransition,
+		},
+		{
+			name:         "TC-TS11-FindByID DB错误",
+			skipSeed:     true,
+			closeDB:      true,
+			targetStatus: model.ProjectStatusSuspended,
+			wantErr:      true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, cleanup := setupProjectServiceDB(t)
+			defer cleanup()
+
+			var projectID uint64
+			if !tt.skipSeed {
+				projectID = seedProject(t, db, svc, "PRJ-TS-"+tt.name[:min(20, len(tt.name))], tt.seedStatus)
+			} else {
+				projectID = 99999
+			}
+
+			if tt.closeDB {
+				sqlDB, _ := db.DB()
+				sqlDB.Close()
+			}
+
+			resp, err := svc.transitionStatus(t.Context(), db, projectID, tt.targetStatus)
+
+			if tt.wantErr {
+				assert.Error(t, err, "应返回错误")
+				assert.Nil(t, resp, "失败时返回值应为 nil")
+				if tt.wantErrType != nil {
+					assert.True(t, errors.Is(err, tt.wantErrType),
+						"错误应为 %v 类型，实际: %v", tt.wantErrType, err)
+				}
+				// 非 sentinel 错误不应被误判
+				if tt.closeDB && tt.wantErrType == nil {
+					assert.False(t, errors.Is(err, ErrProjectNotFound), "不应是 ErrProjectNotFound")
+					assert.False(t, errors.Is(err, ErrInvalidStateTransition), "不应是 ErrInvalidStateTransition")
+				}
+			} else {
+				require.NoError(t, err, "不应返回错误")
+				require.NotNil(t, resp, "成功时返回值不应为 nil")
+				assert.Equal(t, projectID, resp.ProjectID)
+				assert.Equal(t, tt.wantStatus, resp.Status)
+
+				// 验证数据库中的状态已更新
+				var project model.Project
+				err := db.Where("project_id = ?", projectID).First(&project).Error
+				require.NoError(t, err)
+				assert.Equal(t, tt.wantStatus, project.Status)
+			}
+		})
+	}
+}
+
+// =============================================================================
+// TestUpdateStatusAtomicConcurrentConflict — 并发冲突场景
+// =============================================================================
+//
+// 功能描述：直接测试 repository.UpdateStatusAtomic 在 fromStatus 不匹配时返回 rowsAffected=0。
+// 此场景对应 transitionStatus 的 P7 路径（并发冲突），在单线程测试中无法通过 transitionStatus 触发，
+// 因此直接验证底层 CAS 行为。
+//
+// 测试用例表：
+//
+// | 编号      | 名称                       | 当前DB状态 | fromStatus   | toStatus    | 预期rowsAffected |
+// |----------|---------------------------|-----------|-------------|-------------|-----------------|
+// | TC-CA01  | CAS fromStatus匹配          | active    | active       | suspended   | 1               |
+// | TC-CA02  | CAS fromStatus不匹配        | active    | completed    | suspended   | 0               |
+
+func TestUpdateStatusAtomicConcurrentConflict(t *testing.T) {
+	svc := newTestProjectService()
+
+	t.Run("TC-CA01-CAS-fromStatus匹配", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-CA01", model.ProjectStatusActive)
+		projectRepo := repository.NewProjectRepo(db)
+		rowsAffected, err := projectRepo.UpdateStatusAtomic(projectID, model.ProjectStatusActive, model.ProjectStatusSuspended)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), rowsAffected, "fromStatus匹配时应更新1行")
+	})
+
+	t.Run("TC-CA02-CAS-fromStatus不匹配（并发冲突模拟）", func(t *testing.T) {
+		db, cleanup := setupProjectServiceDB(t)
+		defer cleanup()
+
+		projectID := seedProject(t, db, svc, "PRJ-CA02", model.ProjectStatusActive)
+		projectRepo := repository.NewProjectRepo(db)
+		// 使用错误的 fromStatus 模拟并发冲突：当前状态是 active，但 CAS 条件要求 completed
+		rowsAffected, err := projectRepo.UpdateStatusAtomic(projectID, model.ProjectStatusCompleted, model.ProjectStatusSuspended)
+		require.NoError(t, err)
+		assert.Equal(t, int64(0), rowsAffected, "fromStatus不匹配时应更新0行（并发冲突）")
+
+		// 验证状态未被修改
+		var project model.Project
+		db.Where("project_id = ?", projectID).First(&project)
+		assert.Equal(t, model.ProjectStatusActive, project.Status)
+	})
+}
+
+// =============================================================================
+// TestSuspendProject — 暂停项目（薄封装测试）
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号     | 名称                  | 初始状态              | 预期结果                     |
+// |----------|----------------------|----------------------|-----------------------------|
+// | TC-SP01  | 从active暂停          | active               | 成功,status=suspended       |
+// | TC-SP02  | 从suspended幂等       | suspended            | 成功(幂等)                   |
+// | TC-SP03  | 从pending_acceptance非法| pending_acceptance  | ErrInvalidStateTransition   |
+// | TC-SP04  | 项目不存在             | N/A                  | ErrProjectNotFound          |
+
+func TestSuspendProject(t *testing.T) {
+	svc := newTestProjectService()
+
+	tests := []struct {
+		name        string
+		seedStatus  string
+		skipSeed    bool
+		wantErr     bool
+		wantErrType error
+		wantStatus  string
+	}{
+		{"TC-SP01-从active暂停", model.ProjectStatusActive, false, false, nil, model.ProjectStatusSuspended},
+		{"TC-SP02-从suspended幂等", model.ProjectStatusSuspended, false, false, nil, model.ProjectStatusSuspended},
+		{"TC-SP03-从pending_acceptance非法", model.ProjectStatusPendingAcceptance, false, true, ErrInvalidStateTransition, ""},
+		{"TC-SP04-项目不存在", "", true, true, ErrProjectNotFound, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, cleanup := setupProjectServiceDB(t)
+			defer cleanup()
+
+			var projectID uint64
+			if !tt.skipSeed {
+				projectID = seedProject(t, db, svc, "PRJ-SP-"+tt.name[:min(15, len(tt.name))], tt.seedStatus)
+			} else {
+				projectID = 99999
+			}
+
+			resp, err := svc.SuspendProject(t.Context(), db, projectID)
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, resp)
+				if tt.wantErrType != nil {
+					assert.True(t, errors.Is(err, tt.wantErrType),
+						"错误应为 %v 类型，实际: %v", tt.wantErrType, err)
+				}
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, resp)
+				assert.Equal(t, tt.wantStatus, resp.Status)
+			}
+		})
+	}
+}
+
+// =============================================================================
+// TestResumeProject — 恢复项目（薄封装测试）
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号     | 名称                  | 初始状态              | 预期结果                     |
+// |----------|----------------------|----------------------|-----------------------------|
+// | TC-RP01  | 从suspended恢复       | suspended            | 成功,status=active          |
+// | TC-RP02  | 从active幂等          | active               | 成功(幂等)                   |
+// | TC-RP03  | 从pending_acceptance非法| pending_acceptance  | ErrInvalidStateTransition   |
+// | TC-RP04  | 项目不存在             | N/A                  | ErrProjectNotFound          |
+
+func TestResumeProject(t *testing.T) {
+	svc := newTestProjectService()
+
+	tests := []struct {
+		name        string
+		seedStatus  string
+		skipSeed    bool
+		wantErr     bool
+		wantErrType error
+		wantStatus  string
+	}{
+		{"TC-RP01-从suspended恢复", model.ProjectStatusSuspended, false, false, nil, model.ProjectStatusActive},
+		{"TC-RP02-从active幂等", model.ProjectStatusActive, false, false, nil, model.ProjectStatusActive},
+		{"TC-RP03-从pending_acceptance非法", model.ProjectStatusPendingAcceptance, false, true, ErrInvalidStateTransition, ""},
+		{"TC-RP04-项目不存在", "", true, true, ErrProjectNotFound, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, cleanup := setupProjectServiceDB(t)
+			defer cleanup()
+
+			var projectID uint64
+			if !tt.skipSeed {
+				projectID = seedProject(t, db, svc, "PRJ-RP-"+tt.name[:min(15, len(tt.name))], tt.seedStatus)
+			} else {
+				projectID = 99999
+			}
+
+			resp, err := svc.ResumeProject(t.Context(), db, projectID)
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, resp)
+				if tt.wantErrType != nil {
+					assert.True(t, errors.Is(err, tt.wantErrType),
+						"错误应为 %v 类型，实际: %v", tt.wantErrType, err)
+				}
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, resp)
+				assert.Equal(t, tt.wantStatus, resp.Status)
+			}
+		})
+	}
+}
+
+// =============================================================================
+// TestApplyComplete — 申请结项（薄封装测试）
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号     | 名称                  | 初始状态              | 预期结果                          |
+// |----------|----------------------|----------------------|----------------------------------|
+// | TC-AC01  | 从active申请结项       | active               | 成功,status=pending_acceptance   |
+// | TC-AC02  | 从pending_acceptance幂等| pending_acceptance  | 成功(幂等)                        |
+// | TC-AC03  | 从suspended非法        | suspended            | ErrInvalidStateTransition        |
+// | TC-AC04  | 项目不存在             | N/A                  | ErrProjectNotFound               |
+
+func TestApplyComplete(t *testing.T) {
+	svc := newTestProjectService()
+
+	tests := []struct {
+		name        string
+		seedStatus  string
+		skipSeed    bool
+		wantErr     bool
+		wantErrType error
+		wantStatus  string
+	}{
+		{"TC-AC01-从active申请结项", model.ProjectStatusActive, false, false, nil, model.ProjectStatusPendingAcceptance},
+		{"TC-AC02-从pending_acceptance幂等", model.ProjectStatusPendingAcceptance, false, false, nil, model.ProjectStatusPendingAcceptance},
+		{"TC-AC03-从suspended非法", model.ProjectStatusSuspended, false, true, ErrInvalidStateTransition, ""},
+		{"TC-AC04-项目不存在", "", true, true, ErrProjectNotFound, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, cleanup := setupProjectServiceDB(t)
+			defer cleanup()
+
+			var projectID uint64
+			if !tt.skipSeed {
+				projectID = seedProject(t, db, svc, "PRJ-AC-"+tt.name[:min(15, len(tt.name))], tt.seedStatus)
+			} else {
+				projectID = 99999
+			}
+
+			resp, err := svc.ApplyComplete(t.Context(), db, projectID)
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, resp)
+				if tt.wantErrType != nil {
+					assert.True(t, errors.Is(err, tt.wantErrType),
+						"错误应为 %v 类型，实际: %v", tt.wantErrType, err)
+				}
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, resp)
+				assert.Equal(t, tt.wantStatus, resp.Status)
+			}
+		})
+	}
+}
+
+// =============================================================================
+// TestAcceptProject — 验收项目（薄封装测试）
+// =============================================================================
+//
+// 测试用例表：
+//
+// | 编号     | 名称                          | 初始状态              | 预期结果                     |
+// |----------|------------------------------|----------------------|-----------------------------|
+// | TC-AP01  | 从pending_acceptance验收       | pending_acceptance   | 成功,status=completed       |
+// | TC-AP02  | 从active非法                  | active               | ErrInvalidStateTransition   |
+// | TC-AP03  | 从completed幂等（已验收重复）    | completed            | 成功(幂等)                   |
+// | TC-AP04  | 项目不存在                     | N/A                  | ErrProjectNotFound          |
+
+func TestAcceptProject(t *testing.T) {
+	svc := newTestProjectService()
+
+	tests := []struct {
+		name        string
+		seedStatus  string
+		skipSeed    bool
+		wantErr     bool
+		wantErrType error
+		wantStatus  string
+	}{
+		{"TC-AP01-从pending_acceptance验收", model.ProjectStatusPendingAcceptance, false, false, nil, model.ProjectStatusCompleted},
+		{"TC-AP02-从active非法", model.ProjectStatusActive, false, true, ErrInvalidStateTransition, ""},
+		{"TC-AP03-从completed幂等（已验收项目重复验收）", model.ProjectStatusCompleted, false, false, nil, model.ProjectStatusCompleted},
+		{"TC-AP04-项目不存在", "", true, true, ErrProjectNotFound, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, cleanup := setupProjectServiceDB(t)
+			defer cleanup()
+
+			var projectID uint64
+			if !tt.skipSeed {
+				projectID = seedProject(t, db, svc, "PRJ-AP-"+tt.name[:min(15, len(tt.name))], tt.seedStatus)
+			} else {
+				projectID = 99999
+			}
+
+			resp, err := svc.AcceptProject(t.Context(), db, projectID)
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, resp)
+				if tt.wantErrType != nil {
+					assert.True(t, errors.Is(err, tt.wantErrType),
+						"错误应为 %v 类型，实际: %v", tt.wantErrType, err)
+				}
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, resp)
+				assert.Equal(t, tt.wantStatus, resp.Status)
+			}
+		})
+	}
 }
 
 // ==================== 测试辅助函数 ====================

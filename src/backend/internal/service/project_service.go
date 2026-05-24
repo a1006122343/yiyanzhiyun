@@ -10,8 +10,14 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"mime/multipart"
+	"os"
+	"path/filepath"
 	"time"
 
 	"gorm.io/gorm"
@@ -43,6 +49,15 @@ var (
 
 	// ErrInvalidBudgetCategory 无效的预算类别
 	ErrInvalidBudgetCategory = errors.New("无效的预算类别")
+
+	// ErrInvalidStateTransition 不允许的状态变更
+	ErrInvalidStateTransition = errors.New("不允许的状态变更")
+
+	// ErrInvalidFileType 不允许的文件类型
+	ErrInvalidFileType = errors.New("不允许的文件类型")
+
+	// ErrFileSizeExceeded 文件大小超过限制
+	ErrFileSizeExceeded = errors.New("文件大小超过限制")
 )
 
 // ==================== DTO ====================
@@ -545,4 +560,292 @@ func buildDetailResponse(project *model.Project, budgetItems []model.ProjectBudg
 		Members:     members,
 		ChangeLogs:  changeLogs,
 	}
+}
+
+// ==================== 状态机 ====================
+
+// isValidProjectStatusTransition 校验项目状态转换是否合法
+//
+// 功能描述：实现项目状态机规则：
+//
+//	completed                → 无（终态不可变更）
+//	同名状态                   → true（幂等）
+//	pending_approval         → active
+//	active                   → suspended | pending_acceptance
+//	suspended                → active
+//	pending_acceptance       → completed
+//
+// @param from string 当前状态
+// @param to string 目标状态
+// @return bool 合法转换返回 true
+func isValidProjectStatusTransition(from, to string) bool {
+	// completed 是终态，不可变更
+	if from == model.ProjectStatusCompleted {
+		return false
+	}
+	// 同名状态幂等返回 true
+	if from == to {
+		return true
+	}
+
+	switch from {
+	case model.ProjectStatusPendingApproval:
+		return to == model.ProjectStatusActive
+	case model.ProjectStatusActive:
+		return to == model.ProjectStatusSuspended || to == model.ProjectStatusPendingAcceptance
+	case model.ProjectStatusSuspended:
+		return to == model.ProjectStatusActive
+	case model.ProjectStatusPendingAcceptance:
+		return to == model.ProjectStatusCompleted
+	default:
+		return false
+	}
+}
+
+// transitionStatus 通用状态变更（查询→幂等检查→状态校验→原子更新→重查）
+//
+// 功能描述：封装状态操作的通用逻辑，避免四个状态操作方法中重复代码。
+// 包含项目查询、幂等检查（已为目标状态直接返回）、状态转换合法性校验、
+// 原子 CAS 更新和最终重新查询。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例
+// @param projectID uint64 项目 ID
+// @param targetStatus string 目标状态
+// @return *ProjectDetailResponse 更新后的项目详情
+// @return error 项目不存在、状态不允许或更新失败时返回错误
+func (s *ProjectService) transitionStatus(ctx context.Context, tx *gorm.DB, projectID uint64, targetStatus string) (*ProjectDetailResponse, error) {
+	projectRepo := repository.NewProjectRepo(tx)
+
+	project, err := projectRepo.FindByID(projectID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProjectNotFound
+		}
+		slog.ErrorContext(ctx, "状态变更-查询项目失败", "project_id", projectID, "error", err)
+		return nil, err
+	}
+
+	if project.Status == targetStatus {
+		return buildDetailResponse(project, nil, nil, nil), nil
+	}
+
+	if !isValidProjectStatusTransition(project.Status, targetStatus) {
+		return nil, ErrInvalidStateTransition
+	}
+
+	rowsAffected, err := projectRepo.UpdateStatusAtomic(projectID, project.Status, targetStatus)
+	if err != nil {
+		slog.ErrorContext(ctx, "状态变更-原子更新失败", "project_id", projectID,
+			"from", project.Status, "to", targetStatus, "error", err)
+		return nil, err
+	}
+	if rowsAffected == 0 {
+		return nil, ErrInvalidStateTransition
+	}
+
+	updated, err := projectRepo.FindByID(projectID)
+	if err != nil {
+		slog.ErrorContext(ctx, "状态变更-重新查询失败", "project_id", projectID, "error", err)
+		return nil, err
+	}
+	budgetItems, _ := repository.NewProjectBudgetRepo(tx).FindByProjectID(projectID)
+	return buildDetailResponse(updated, budgetItems, nil, nil), nil
+}
+
+// SuspendProject 暂停项目
+//
+// 功能描述：将项目状态从 active 变更为 suspended。
+// 使用原子 CAS 更新避免并发冲突。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例
+// @param projectID uint64 项目 ID
+// @return *ProjectDetailResponse 项目详情
+// @return error 项目不存在、状态不允许或更新失败时返回错误
+func (s *ProjectService) SuspendProject(ctx context.Context, tx *gorm.DB, projectID uint64) (*ProjectDetailResponse, error) {
+	return s.transitionStatus(ctx, tx, projectID, model.ProjectStatusSuspended)
+}
+
+// ResumeProject 恢复项目
+//
+// 功能描述：将项目状态从 suspended 变更为 active。
+// 使用原子 CAS 更新避免并发冲突。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例
+// @param projectID uint64 项目 ID
+// @return *ProjectDetailResponse 项目详情
+// @return error 项目不存在、状态不允许或更新失败时返回错误
+func (s *ProjectService) ResumeProject(ctx context.Context, tx *gorm.DB, projectID uint64) (*ProjectDetailResponse, error) {
+	return s.transitionStatus(ctx, tx, projectID, model.ProjectStatusActive)
+}
+
+// ApplyComplete 申请结项
+//
+// 功能描述：将项目状态从 active 变更为 pending_acceptance。
+// 使用原子 CAS 更新避免并发冲突。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例
+// @param projectID uint64 项目 ID
+// @return *ProjectDetailResponse 项目详情
+// @return error 项目不存在、状态不允许或更新失败时返回错误
+func (s *ProjectService) ApplyComplete(ctx context.Context, tx *gorm.DB, projectID uint64) (*ProjectDetailResponse, error) {
+	return s.transitionStatus(ctx, tx, projectID, model.ProjectStatusPendingAcceptance)
+}
+
+// AcceptProject 验收项目
+//
+// 功能描述：将项目状态从 pending_acceptance 变更为 completed（终态）。
+// 使用原子 CAS 更新避免并发冲突。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例
+// @param projectID uint64 项目 ID
+// @return *ProjectDetailResponse 项目详情
+// @return error 项目不存在、状态不允许或更新失败时返回错误
+func (s *ProjectService) AcceptProject(ctx context.Context, tx *gorm.DB, projectID uint64) (*ProjectDetailResponse, error) {
+	return s.transitionStatus(ctx, tx, projectID, model.ProjectStatusCompleted)
+}
+
+// ==================== 附件上传 ====================
+
+// UploadAttachment 上传项目附件
+//
+// 功能描述：校验项目存在性、文件类型（PDF/JPEG/PNG）和文件大小，
+// 使用 crypto/rand 生成 UUID 作为存储文件名并保留原始扩展名，
+// 按日期创建子目录后存储文件，最后在数据库创建附件记录。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例
+// @param projectID uint64 项目 ID
+// @param fileHeader *multipart.FileHeader 上传的文件头
+// @param operatorAccount string 操作者账号
+// @param uploadDir string 上传根目录
+// @param maxSizeMB int64 单文件最大大小（MB）
+// @return *model.ProjectAttachment 附件记录
+// @return error 校验或存储失败时返回错误
+func (s *ProjectService) UploadAttachment(ctx context.Context, tx *gorm.DB, projectID uint64,
+	fileHeader *multipart.FileHeader, operatorAccount, uploadDir string, maxSizeMB int64) (*model.ProjectAttachment, error) {
+	tx = tx.WithContext(ctx)
+	projectRepo := repository.NewProjectRepo(tx)
+	attachmentRepo := repository.NewProjectAttachmentRepo(tx)
+
+	// 1. 校验项目存在
+	if _, err := projectRepo.FindByID(projectID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProjectNotFound
+		}
+		slog.Error("UploadAttachment-查询项目失败", "error", err, "projectId", projectID)
+		return nil, err
+	}
+
+	// 2. 校验 MIME 类型：仅允许 PDF、JPEG、PNG
+	allowedTypes := map[string]bool{
+		"application/pdf": true,
+		"image/jpeg":      true,
+		"image/png":       true,
+	}
+	mimeType := fileHeader.Header.Get("Content-Type")
+	if !allowedTypes[mimeType] {
+		slog.Warn("UploadAttachment-不允许的文件类型", "mimeType", mimeType, "filename", fileHeader.Filename)
+		return nil, fmt.Errorf("%w: %s", ErrInvalidFileType, mimeType)
+	}
+
+	// 3. 校验文件大小
+	maxSize := maxSizeMB * 1024 * 1024
+	if fileHeader.Size > maxSize {
+		slog.Warn("UploadAttachment-文件大小超限", "size", fileHeader.Size, "maxSize", maxSize)
+		return nil, fmt.Errorf("%w: 最大 %dMB", ErrFileSizeExceeded, maxSizeMB)
+	}
+
+	// 4. 生成 UUID 作为存储文件名，保留原始扩展名
+	ext := filepath.Ext(fileHeader.Filename)
+	uuid := make([]byte, 16)
+	if _, err := rand.Read(uuid); err != nil {
+		slog.Error("UploadAttachment-生成UUID失败", "error", err)
+		return nil, err
+	}
+	uuid[6] = (uuid[6] & 0x0f) | 0x40 // UUID version 4
+	uuid[8] = (uuid[8] & 0x3f) | 0x80 // UUID variant
+	storedFilename := fmt.Sprintf("%x-%x-%x-%x-%x%s",
+		uuid[0:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:], ext)
+
+	// 5. 创建日期子目录
+	dateDir := time.Now().Format("2006-01")
+	destDir := filepath.Join(uploadDir, dateDir)
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		slog.Error("UploadAttachment-创建目录失败", "error", err, "dir", destDir)
+		return nil, err
+	}
+
+	// 6. 复制文件内容
+	destPath := filepath.Join(destDir, storedFilename)
+
+	srcFile, err := fileHeader.Open()
+	if err != nil {
+		slog.Error("UploadAttachment-打开上传文件失败", "error", err)
+		return nil, err
+	}
+	defer srcFile.Close()
+
+	dstFile, err := os.Create(destPath)
+	if err != nil {
+		slog.Error("UploadAttachment-创建目标文件失败", "error", err, "path", destPath)
+		return nil, err
+	}
+	defer dstFile.Close()
+
+	if _, err := io.Copy(dstFile, srcFile); err != nil {
+		slog.Error("UploadAttachment-文件复制失败", "error", err)
+		// 复制失败后清理本地残留文件
+		os.Remove(destPath)
+		return nil, err
+	}
+
+	// 7. 创建附件记录
+	att := &model.ProjectAttachment{
+		ProjectID:    projectID,
+		Filename:     storedFilename,
+		OriginalName: fileHeader.Filename,
+		FilePath:     destPath,
+		FileSize:     fileHeader.Size,
+		MimeType:     mimeType,
+		UploadedBy:   operatorAccount,
+	}
+	if err := attachmentRepo.Create(att); err != nil {
+		slog.Error("UploadAttachment-创建附件记录失败", "error", err, "projectId", projectID)
+		// 数据库写入失败时清理已落盘的文件
+		os.Remove(destPath)
+		return nil, err
+	}
+
+	return att, nil
+}
+
+// GetAttachment 获取项目附件
+//
+// 功能描述：根据附件 ID 查询附件记录，并校验附件归属的项目 ID 是否匹配。
+// 用于附件下载/预览端点，FilePath 字段仅服务端读取，不暴露给前端。
+//
+// @param ctx context.Context 请求上下文
+// @param tx *gorm.DB 租户 Schema 事务实例
+// @param projectID uint64 项目 ID
+// @param attachmentID uint64 附件 ID
+// @return *model.ProjectAttachment 附件记录
+// @return error 附件不存在或归属不匹配时返回 ErrProjectNotFound
+func (s *ProjectService) GetAttachment(ctx context.Context, tx *gorm.DB, projectID, attachmentID uint64) (*model.ProjectAttachment, error) {
+	attachmentRepo := repository.NewProjectAttachmentRepo(tx)
+	att, err := attachmentRepo.FindByID(attachmentID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProjectNotFound
+		}
+		return nil, err
+	}
+	if att.ProjectID != projectID {
+		return nil, ErrProjectNotFound
+	}
+	return att, nil
 }
