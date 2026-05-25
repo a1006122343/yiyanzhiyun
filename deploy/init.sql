@@ -188,46 +188,74 @@ CREATE TABLE IF NOT EXISTS wecom_binding (
 
 -- 2.5 项目表
 CREATE TABLE IF NOT EXISTS project (
-    project_code  VARCHAR(50)     NOT NULL PRIMARY KEY COMMENT '项目编号（唯一）',
+    project_id    BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '项目ID（自增主键）',
+    project_code  VARCHAR(50)     NOT NULL COMMENT '项目编号（唯一）',
     name          VARCHAR(200)    NOT NULL COMMENT '项目名称',
-    type          ENUM('自主研发','委托研发','合作研发') NOT NULL COMMENT '研发类型',
-    budget_total  DECIMAL(15,2)   NOT NULL DEFAULT 0.00 COMMENT '预算总额（八大科目自动汇总）',
+    type          VARCHAR(30)     NOT NULL COMMENT '研发类型（self_developed/commissioned/collaborative）',
+    budget_total  DECIMAL(15,2)   NOT NULL DEFAULT 0.00 COMMENT '预算总额（预算明细自动汇总）',
+    used_budget   DECIMAL(15,2)   NOT NULL DEFAULT 0.00 COMMENT '已用预算（费用归集自动更新）',
     start_date    DATE            NOT NULL COMMENT '开始日期',
     end_date      DATE            NOT NULL COMMENT '结束日期',
-    status        ENUM('pending_approval','active','suspended','completed','pending_acceptance','archived') NOT NULL DEFAULT 'pending_approval' COMMENT '状态',
-    manager_id    VARCHAR(50)     NULL COMMENT '项目经理账号',
-    enterprise_id VARCHAR(32)     NOT NULL COMMENT '所属企业ID',
+    status        VARCHAR(30)     NOT NULL DEFAULT 'pending_approval' COMMENT '状态（pending_approval/active/suspended/pending_acceptance/completed）',
     created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    UNIQUE INDEX idx_project_code (project_code),
     INDEX idx_status (status),
-    INDEX idx_manager (manager_id),
-    INDEX idx_enterprise (enterprise_id),
     INDEX idx_dates (start_date, end_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目';
 
 -- 2.6 项目预算明细表
 CREATE TABLE IF NOT EXISTS project_budget (
-    id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    project_code      VARCHAR(50)     NOT NULL COMMENT '关联项目编号',
-    category          VARCHAR(50)     NOT NULL COMMENT '费用科目（八大科目）',
+    id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '预算明细ID',
+    project_id        BIGINT UNSIGNED NOT NULL COMMENT '关联项目ID',
+    category          VARCHAR(30)     NOT NULL COMMENT '预算类别代码',
+    category_name     VARCHAR(50)     NOT NULL COMMENT '预算类别中文名',
     amount            DECIMAL(15,2)   NOT NULL DEFAULT 0.00 COMMENT '科目预算金额',
-    calculation_basis TEXT            NULL COMMENT '测算依据',
-    INDEX idx_project (project_code)
+    calculation_basis VARCHAR(500)    NULL COMMENT '测算依据',
+    created_at        DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    INDEX idx_project (project_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目预算明细';
 
 -- 2.7 项目变更记录表
 CREATE TABLE IF NOT EXISTS project_change_log (
-    id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-    project_code    VARCHAR(50)     NOT NULL COMMENT '关联项目编号',
-    field_name      VARCHAR(50)     NOT NULL COMMENT '变更字段',
-    old_value       TEXT            NULL COMMENT '变更前值',
-    new_value       TEXT            NULL COMMENT '变更后值',
-    changed_by      VARCHAR(50)     NOT NULL COMMENT '变更人',
-    changed_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '变更时间',
-    INDEX idx_project (project_code)
+    id               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '变更日志ID',
+    project_id       BIGINT UNSIGNED NOT NULL COMMENT '关联项目ID',
+    change_type      VARCHAR(30)     NOT NULL COMMENT '变更类型（approve/reject/change_request/change_approve/change_approve_reject/accept/reject_acceptance）',
+    field_name       VARCHAR(50)     NULL COMMENT '变更字段名（end_date/budget_items/manager）',
+    old_value        VARCHAR(500)    NULL COMMENT '变更前值',
+    new_value        VARCHAR(500)    NULL COMMENT '变更后值',
+    operator_account VARCHAR(100)    NOT NULL COMMENT '操作人账号',
+    created_at       DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    INDEX idx_project (project_id),
+    INDEX idx_type (change_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目变更记录';
 
--- 2.8 工时表
+-- 2.8 项目成员表
+CREATE TABLE IF NOT EXISTS project_member (
+    id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '成员记录ID',
+    project_id   BIGINT UNSIGNED NOT NULL COMMENT '关联项目ID',
+    user_account VARCHAR(100)    NOT NULL COMMENT '成员账号',
+    role         VARCHAR(20)     NOT NULL COMMENT '项目角色（manager/member）',
+    created_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    INDEX idx_project (project_id),
+    INDEX idx_user (user_account)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目成员';
+
+-- 2.9 项目附件表
+CREATE TABLE IF NOT EXISTS project_attachment (
+    id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '附件ID',
+    project_id    BIGINT UNSIGNED NOT NULL COMMENT '关联项目ID',
+    filename      VARCHAR(255)    NOT NULL COMMENT '存储文件名（UUID重命名）',
+    original_name VARCHAR(255)    NOT NULL COMMENT '原始文件名',
+    file_path     VARCHAR(500)    NOT NULL COMMENT '文件存储路径',
+    file_size     BIGINT          NOT NULL DEFAULT 0 COMMENT '文件大小（字节）',
+    mime_type     VARCHAR(100)    NOT NULL COMMENT 'MIME类型',
+    uploaded_by   VARCHAR(100)    NOT NULL COMMENT '上传人账号',
+    created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    INDEX idx_project (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目附件';
+
+-- 2.10 工时表
 CREATE TABLE IF NOT EXISTS timesheet (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     user_account    VARCHAR(50)     NOT NULL COMMENT '填报人账号',
@@ -250,7 +278,7 @@ CREATE TABLE IF NOT EXISTS timesheet (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工时记录';
 
--- 2.9 月度薪酬表
+-- 2.11 月度薪酬表
 CREATE TABLE IF NOT EXISTS monthly_salary (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     user_account    VARCHAR(50)     NOT NULL COMMENT '员工账号',
@@ -267,7 +295,7 @@ CREATE TABLE IF NOT EXISTS monthly_salary (
     INDEX idx_period (period)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='月度薪酬';
 
--- 2.10 费用记录表
+-- 2.12 费用记录表
 CREATE TABLE IF NOT EXISTS expense_record (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     project_code    VARCHAR(50)     NULL COMMENT '归属项目编号（公共费用为NULL）',
@@ -284,7 +312,7 @@ CREATE TABLE IF NOT EXISTS expense_record (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='费用记录';
 
--- 2.11 物料明细库
+-- 2.13 物料明细库
 CREATE TABLE IF NOT EXISTS material_catalog (
     sku               VARCHAR(50)     NOT NULL PRIMARY KEY COMMENT '物料SKU',
     name              VARCHAR(200)    NOT NULL COMMENT '物料名称',
@@ -301,7 +329,7 @@ CREATE TABLE IF NOT EXISTS material_catalog (
     INDEX idx_name (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='物料明细库';
 
--- 2.12 领料单
+-- 2.14 领料单
 CREATE TABLE IF NOT EXISTS material_requisition (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     sku             VARCHAR(50)     NOT NULL COMMENT '物料SKU',
@@ -320,7 +348,7 @@ CREATE TABLE IF NOT EXISTS material_requisition (
     INDEX idx_sku (sku)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='领料单';
 
--- 2.13 退料记录
+-- 2.15 退料记录
 CREATE TABLE IF NOT EXISTS material_return (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     requisition_id  BIGINT UNSIGNED NOT NULL COMMENT '原领料单ID',
@@ -334,7 +362,7 @@ CREATE TABLE IF NOT EXISTS material_return (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='退料记录';
 
--- 2.14 固定资产表
+-- 2.16 固定资产表
 CREATE TABLE IF NOT EXISTS asset (
     asset_code          VARCHAR(50)     NOT NULL PRIMARY KEY COMMENT '设备编号',
     asset_name          VARCHAR(200)    NOT NULL COMMENT '设备名称',
@@ -351,7 +379,7 @@ CREATE TABLE IF NOT EXISTS asset (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='固定资产';
 
--- 2.15 折旧记录
+-- 2.17 折旧记录
 CREATE TABLE IF NOT EXISTS depreciation_record (
     id                   BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     asset_code           VARCHAR(50)     NOT NULL COMMENT '资产编号',
@@ -364,7 +392,7 @@ CREATE TABLE IF NOT EXISTS depreciation_record (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='折旧记录';
 
--- 2.16 设备工时记录
+-- 2.18 设备工时记录
 CREATE TABLE IF NOT EXISTS equipment_usage_record (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     asset_code      VARCHAR(50)     NOT NULL COMMENT '设备编号',
@@ -380,7 +408,7 @@ CREATE TABLE IF NOT EXISTS equipment_usage_record (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='设备工时记录';
 
--- 2.17 无形资产表
+-- 2.19 无形资产表
 CREATE TABLE IF NOT EXISTS intangible_asset (
     asset_code        VARCHAR(50)     NOT NULL PRIMARY KEY COMMENT '无形资产编号',
     name              VARCHAR(200)    NOT NULL COMMENT '名称',
@@ -393,7 +421,7 @@ CREATE TABLE IF NOT EXISTS intangible_asset (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='无形资产';
 
--- 2.18 无形资产摊销记录
+-- 2.20 无形资产摊销记录
 CREATE TABLE IF NOT EXISTS intangible_amortization (
     id                  BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     asset_code          VARCHAR(50)     NOT NULL COMMENT '无形资产编号',
@@ -406,7 +434,7 @@ CREATE TABLE IF NOT EXISTS intangible_amortization (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='无形资产摊销记录';
 
--- 2.19 人工费表
+-- 2.21 人工费表
 CREATE TABLE IF NOT EXISTS labor_cost (
     id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     timesheet_id      BIGINT UNSIGNED NOT NULL COMMENT '工时记录ID',
@@ -425,7 +453,7 @@ CREATE TABLE IF NOT EXISTS labor_cost (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='人工费';
 
--- 2.20 材料费表
+-- 2.22 材料费表
 CREATE TABLE IF NOT EXISTS material_cost (
     id                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     requisition_id    BIGINT UNSIGNED NOT NULL COMMENT '领料单ID',
@@ -439,7 +467,7 @@ CREATE TABLE IF NOT EXISTS material_cost (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='材料费';
 
--- 2.21 费用归集池
+-- 2.23 费用归集池
 CREATE TABLE IF NOT EXISTS expense_pool (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     period          VARCHAR(7)      NOT NULL COMMENT '会计期间（YYYY-MM）',
@@ -457,7 +485,7 @@ CREATE TABLE IF NOT EXISTS expense_pool (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='费用归集池';
 
--- 2.22 辅助账表
+-- 2.24 辅助账表
 CREATE TABLE IF NOT EXISTS auxiliary_ledger (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     year            VARCHAR(4)      NOT NULL COMMENT '年度',
@@ -474,7 +502,7 @@ CREATE TABLE IF NOT EXISTS auxiliary_ledger (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='辅助账';
 
--- 2.23 导出记录表
+-- 2.25 导出记录表
 CREATE TABLE IF NOT EXISTS export_record (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     ledger_id       BIGINT UNSIGNED NULL COMMENT '关联辅助账ID',
@@ -486,7 +514,7 @@ CREATE TABLE IF NOT EXISTS export_record (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='导出记录';
 
--- 2.24 操作日志（租户审计）
+-- 2.26 操作日志（租户审计）
 CREATE TABLE IF NOT EXISTS audit_log (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     user_account    VARCHAR(50)     NOT NULL COMMENT '操作人账号',
@@ -502,7 +530,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='操作日志';
 
--- 2.25 消息通知表
+-- 2.27 消息通知表
 CREATE TABLE IF NOT EXISTS notification (
     id              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     title           VARCHAR(200)    NOT NULL COMMENT '消息标题',
@@ -522,7 +550,7 @@ CREATE TABLE IF NOT EXISTS notification (
     INDEX idx_enterprise (enterprise_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='消息通知';
 
--- 2.26 Casbin 策略表
+-- 2.28 Casbin 策略表
 CREATE TABLE IF NOT EXISTS casbin_rule (
     id      BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     ptype   VARCHAR(10)     NOT NULL DEFAULT 'p' COMMENT '策略类型',
