@@ -36,7 +36,7 @@ export interface ProjectListItem {
   /** 项目状态（pending_approval / active / suspended / pending_acceptance / completed） */
   status: string
   /** 预算总额（元） */
-  totalBudget: number
+  budgetTotal: number
   /** 已用预算（元） */
   usedBudget: number
   /** 创建时间 */
@@ -60,7 +60,7 @@ export interface ProjectDetail {
   /** 项目状态 */
   status: string
   /** 预算总额（元） */
-  totalBudget: number
+  budgetTotal: number
   /** 已用预算（元） */
   usedBudget: number
   /** 预算科目明细列表 */

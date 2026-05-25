@@ -70,9 +70,9 @@
             {{ typeLabel(row.type) }}
           </template>
         </el-table-column>
-        <el-table-column prop="totalBudget" label="预算总额" width="130">
+        <el-table-column prop="budgetTotal" label="预算总额" width="130">
           <template #default="{ row }">
-            {{ formatMoney(row.totalBudget) }}
+            {{ formatMoney(row.budgetTotal) }}
           </template>
         </el-table-column>
         <el-table-column prop="status" label="状态" width="110">
@@ -301,7 +301,8 @@ const createRules: FormRules = {
 // ========== 辅助函数 ==========
 
 /** 金额格式化（千分位 + 两位小数 + ￥符号） */
-function formatMoney(value: number): string {
+function formatMoney(value: number | undefined): string {
+  if (value === undefined || value === null) return '—'
   return '￥' + value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 

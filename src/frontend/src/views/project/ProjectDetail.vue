@@ -58,7 +58,7 @@
           </el-descriptions-item>
           <el-descriptions-item label="开始日期">{{ project.startDate || '—' }}</el-descriptions-item>
           <el-descriptions-item label="结束日期">{{ project.endDate || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="预算总额">{{ formatMoney(project.totalBudget) }}</el-descriptions-item>
+          <el-descriptions-item label="预算总额">{{ formatMoney(project.budgetTotal) }}</el-descriptions-item>
           <el-descriptions-item label="已用预算">{{ formatMoney(project.usedBudget) }}</el-descriptions-item>
           <el-descriptions-item label="创建时间" :span="2">{{ project.createdAt || '—' }}</el-descriptions-item>
         </el-descriptions>
@@ -548,7 +548,8 @@ const hasPendingChange = computed(() => {
 // ========== 辅助函数 ==========
 
 /** 金额格式化（千分位 + 两位小数 + ￥符号） */
-function formatMoney(value: number): string {
+function formatMoney(value: number | undefined): string {
+  if (value === undefined || value === null) return '—'
   return '￥' + value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
