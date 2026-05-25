@@ -622,3 +622,268 @@ func TestNewEnforcerFactoryForTest(t *testing.T) {
 		t.Error("Enforce 应返回 true（策略已添加）")
 	}
 }
+
+// =============================================================================
+// RBACMiddleware 测试 — R1 项目端点策略
+// =============================================================================
+
+// TestRBACMiddleware_R1ProjectPolicies 测试 R1 角色的完整项目端点策略
+//
+// 功能描述：使用 NewEnforcerFactoryForTest() 创建内存 Enforcer，加载全部 12 条 R1
+// 项目端点策略（CRUD + 状态操作 + 变更 + 附件），执行 13 个正向测试（验证 R1 放行）
+// 和 6 个负向测试（验证无策略拒绝），防止 casbin_rule 策略回归。
+// Casbin Model 使用 keyMatch（前缀匹配通配符 *）+ regexMatch（HTTP 方法正则匹配）。
+//
+// 注意：Casbin 的 keyMatch 是前缀匹配——在 * 位置截断比较前缀，* 后的任何内容都被接受。
+// 因此 /api/v1/projects/* 会匹配所有以 /api/v1/projects/ 开头的路径（含多级子路径）。
+// 此行为意味着所有 /* 开头的策略（/*, /*/approve, /*/attachment 等）的 keyMatch 结果
+// 完全相同，策略之间仅靠 regexMatch 的方法匹配来区分。
+func TestRBACMiddleware_R1ProjectPolicies(t *testing.T) {
+	ef := NewEnforcerFactoryForTest()
+	e, err := ef.GetEnforcer()
+	if err != nil {
+		t.Fatalf("获取测试 Enforcer 失败: %v", err)
+	}
+
+	// 加载完整 R1 项目端点策略（12 条）
+	//
+	// Casbin keyMatch 是前缀匹配：在 * 位置截断，比较 * 之前的字符串是否相等。
+	// 示例：keyMatch("/api/v1/projects/1/approve", "/api/v1/projects/*") → true
+	// 因为 "1/approve" 前的 "/api/v1/projects/" 相同。
+	// 因此各策略仅通过 regexMatch 的方法正则区分：GET/POST/PUT 匹配 (GET|PUT)，
+	// POST 匹配 POST 等。p.act 使用 Go 正则，如 (GET|PUT) 匹配 GET 或 PUT。
+	policies := [][3]string{
+		// CRUD 基础
+		{"R1", "/api/v1/projects", "GET"},
+		{"R1", "/api/v1/projects", "POST"},
+		{"R1", "/api/v1/projects/*", "(GET|PUT)"},
+		// 状态操作
+		{"R1", "/api/v1/projects/*/approve", "PUT"},
+		{"R1", "/api/v1/projects/*/suspend", "PUT"},
+		{"R1", "/api/v1/projects/*/resume", "PUT"},
+		{"R1", "/api/v1/projects/*/apply-complete", "PUT"},
+		{"R1", "/api/v1/projects/*/accept", "PUT"},
+		// 变更
+		{"R1", "/api/v1/projects/*/change-request", "PUT"},
+		{"R1", "/api/v1/projects/*/change-request-approve", "PUT"},
+		// 附件
+		{"R1", "/api/v1/projects/*/attachment", "POST"},
+		{"R1", "/api/v1/projects/*/attachments/*/download", "GET"},
+	}
+	for _, p := range policies {
+		if _, err := e.AddPolicy(p[0], p[1], p[2]); err != nil {
+			t.Fatalf("添加策略失败 %v: %v", p, err)
+		}
+	}
+
+	// 为负向测试添加 R2 策略：R2 仅有 GET /api/v1/projects
+	if _, err := e.AddPolicy("R2", "/api/v1/projects", "GET"); err != nil {
+		t.Fatalf("添加 R2 策略失败: %v", err)
+	}
+
+	// =============================================================================
+	// 正向测试（13 个子用例，验证 R1 放行）
+	// =============================================================================
+
+	t.Run("R1-GET-projects", func(t *testing.T) {
+		c, w := setupTestContext("GET", "/api/v1/projects", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200，实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-POST-projects", func(t *testing.T) {
+		c, w := setupTestContext("POST", "/api/v1/projects", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200，实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-GET-projects-wildcard", func(t *testing.T) {
+		c, w := setupTestContext("GET", "/api/v1/projects/123", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200（通配符 * 匹配），实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-PUT-projects-wildcard", func(t *testing.T) {
+		c, w := setupTestContext("PUT", "/api/v1/projects/123", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200（通配符 * 匹配 PUT），实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-PUT-approve", func(t *testing.T) {
+		c, w := setupTestContext("PUT", "/api/v1/projects/1/approve", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200，实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-PUT-suspend", func(t *testing.T) {
+		c, w := setupTestContext("PUT", "/api/v1/projects/1/suspend", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200，实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-PUT-resume", func(t *testing.T) {
+		c, w := setupTestContext("PUT", "/api/v1/projects/1/resume", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200，实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-PUT-apply-complete", func(t *testing.T) {
+		c, w := setupTestContext("PUT", "/api/v1/projects/1/apply-complete", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200，实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-PUT-accept", func(t *testing.T) {
+		c, w := setupTestContext("PUT", "/api/v1/projects/1/accept", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200，实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-PUT-change-request", func(t *testing.T) {
+		c, w := setupTestContext("PUT", "/api/v1/projects/1/change-request", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200，实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-PUT-change-request-approve", func(t *testing.T) {
+		c, w := setupTestContext("PUT", "/api/v1/projects/1/change-request-approve", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200，实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-POST-attachment", func(t *testing.T) {
+		c, w := setupTestContext("POST", "/api/v1/projects/1/attachment", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200，实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-GET-attachment-download", func(t *testing.T) {
+		c, w := setupTestContext("GET", "/api/v1/projects/1/attachments/456/download", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200（双层通配符 */* 匹配），实际: %d", w.Code)
+		}
+	})
+
+	// =============================================================================
+	// 负向测试（6 个子用例，验证无权限拒绝）
+	// =============================================================================
+
+	t.Run("R1-DELETE-projects-denied", func(t *testing.T) {
+		c, w := setupTestContext("DELETE", "/api/v1/projects", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("期望 403（DELETE 无策略），实际: %d", w.Code)
+		}
+		if !strings.Contains(w.Body.String(), "无权访问该资源") {
+			t.Errorf("期望响应包含 '无权访问该资源'，实际: %s", w.Body.String())
+		}
+	})
+
+	t.Run("R1-PATCH-projects-denied", func(t *testing.T) {
+		c, w := setupTestContext("PATCH", "/api/v1/projects", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("期望 403（PATCH 无策略），实际: %d", w.Code)
+		}
+		if !strings.Contains(w.Body.String(), "无权访问该资源") {
+			t.Errorf("期望响应包含 '无权访问该资源'，实际: %s", w.Body.String())
+		}
+	})
+
+	t.Run("R1-DELETE-projects-id-denied", func(t *testing.T) {
+		c, w := setupTestContext("DELETE", "/api/v1/projects/123", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("期望 403（DELETE 无策略，keyMatch 前缀匹配但无 DELETE 方法），实际: %d", w.Code)
+		}
+		if !strings.Contains(w.Body.String(), "无权访问该资源") {
+			t.Errorf("期望响应包含 '无权访问该资源'，实际: %s", w.Body.String())
+		}
+	})
+
+	t.Run("R2-POST-projects-denied", func(t *testing.T) {
+		c, w := setupTestContext("POST", "/api/v1/projects", nil)
+		c.Set("role", "R2")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("期望 403（R2 无 POST 策略），实际: %d", w.Code)
+		}
+		if !strings.Contains(w.Body.String(), "无权访问该资源") {
+			t.Errorf("期望响应包含 '无权访问该资源'，实际: %s", w.Body.String())
+		}
+	})
+
+	t.Run("R2-DELETE-projects-denied", func(t *testing.T) {
+		c, w := setupTestContext("DELETE", "/api/v1/projects", nil)
+		c.Set("role", "R2")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("期望 403（R2 仅有 GET，无 DELETE），实际: %d", w.Code)
+		}
+		if !strings.Contains(w.Body.String(), "无权访问该资源") {
+			t.Errorf("期望响应包含 '无权访问该资源'，实际: %s", w.Body.String())
+		}
+	})
+
+	t.Run("R2-GET-projects-allowed", func(t *testing.T) {
+		c, w := setupTestContext("GET", "/api/v1/projects", nil)
+		c.Set("role", "R2")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusOK {
+			t.Errorf("期望 200（R2 有 GET 策略），实际: %d", w.Code)
+		}
+	})
+
+	t.Run("R1-HEAD-projects-denied", func(t *testing.T) {
+		c, w := setupTestContext("HEAD", "/api/v1/projects", nil)
+		c.Set("role", "R1")
+		RBACMiddleware(ef)(c)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("期望 403（HEAD 无策略），实际: %d", w.Code)
+		}
+		if !strings.Contains(w.Body.String(), "无权访问该资源") {
+			t.Errorf("期望响应包含 '无权访问该资源'，实际: %s", w.Body.String())
+		}
+	})
+}
